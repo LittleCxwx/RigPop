@@ -16,15 +16,18 @@ RigPop 当前为早期 Demo，应用界面使用简体中文。
 - 导入 PSD 分层素材，预览并调整骨骼匹配，保留原画位置与源文件。
 - 编辑像素与色板，导入图片并切分规则图集。
 - 使用位置、旋转关键帧、逐帧换图和叠加轨道制作动画。
+- 绑定父子部件并固定配饰根部，让围巾和尾巴随角色运动自然摆动。
+- 为动作或桌宠快捷键添加程序绘制的尘粒、爱心和闪星，实时预览并调整位置、颜色、扩散和密度。
 - 配置键鼠绑定，分别进行游戏试演与桌宠试演。
 - 桌宠可从系统托盘控制。普通模式支持后台动作和移动，前台应用可继续打字。聚焦模式接收桌宠控制，固定模式锁住位置并允许鼠标穿透。
 - 用按键切换持续表情或姿势，为不同状态设置专属动作，或在坐下时限制移动和跳跃。一次性动作播完后再接收新指令。
 - 将可编辑工程保存为可迁移的 JSON 与 PNG 文件。
 - 导出可编辑工程、Godot 角色包和 Windows 桌宠目录包。
+- 绘制或导入 Windows 桌宠的自定义图标。
 
 ## 下载
 
-下载 **0.1.2 Windows 便携版**。[RigPop-0.1.2-win64.zip](https://github.com/LittleCxwx/RigPop/releases/download/v0.1.2/RigPop-0.1.2-win64.zip) · [发布说明与校验值](https://github.com/LittleCxwx/RigPop/releases/tag/v0.1.2)
+下载 **0.1.3 Windows 便携版**。[RigPop-0.1.3-win64.zip](https://github.com/LittleCxwx/RigPop/releases/download/v0.1.3/RigPop-0.1.3-win64.zip) · [发布说明与校验值](https://github.com/LittleCxwx/RigPop/releases/tag/v0.1.3)
 
 1. 将整个压缩包解压到可写文件夹。
 2. 双击 `RigPop.exe`。

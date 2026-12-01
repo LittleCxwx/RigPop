@@ -3,6 +3,7 @@ extends Control
 const Router = preload("res://core/input_router.gd")
 const ThemeKit = preload("res://editor/theme.gd")
 const Character = preload("res://core/character.gd")
+const DesktopStates = preload("res://core/desktop_states.gd")
 const GESTURES := ["hold", "tap", "long", "double"]
 const MOUSE_KEYS := ["MouseLeft", "MouseRight", "MouseMiddle"]
 
@@ -160,6 +161,13 @@ func apply() -> void:
 	var error := Router.binding_error(bindings)
 	for binding in bindings:
 		if not commands.has(binding.command): error = "绑定动作已不存在"
+	if not error.is_empty():
+		warning.text = error
+		return
+	var shortcuts := DesktopStates.read(app.doc.model)
+	if app.doc.model.modules.has(DesktopStates.FX_MODULE):
+		shortcuts.append_array(DesktopStates.effects(app.doc.model))
+	error = DesktopStates.key_error(shortcuts, bindings)
 	if not error.is_empty():
 		warning.text = error
 		return

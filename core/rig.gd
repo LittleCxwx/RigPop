@@ -18,6 +18,7 @@ const ROLE_NAMES := {
 	"weapon": "武器", "face": "表情", "wing_l": "左翼", "wing_r": "右翼",
 	"forearm_l": "左前臂", "forearm_r": "右前臂", "shin_l": "左小腿", "shin_r": "右小腿",
 	"shirt": "上衣",
+	"eye_l": "左眼", "eye_r": "右眼",
 }
 
 ## 每个 rig 的部件顺序即从根到叶的层级；anchor 建议值用于 PSD 导入后的自动摆放。
@@ -58,9 +59,12 @@ const RIGS := {
 			{"role": "shin_l", "parent": "leg_l", "anchor": [41, 80], "z": 0},
 			{"role": "shin_r", "parent": "leg_r", "anchor": [55, 80], "z": 0},
 			{"role": "face", "parent": "head", "anchor": [48, 28], "z": 6},
+			{"role": "eye_l", "parent": "face", "anchor": [42, 26], "z": 7},
+			{"role": "eye_r", "parent": "face", "anchor": [54, 26], "z": 7},
 			{"role": "tail", "parent": "body", "anchor": [55, 66], "z": -2},
 			{"role": "shirt", "parent": "body", "anchor": [48, 48], "z": 2},
 			{"role": "scarf", "parent": "body", "anchor": [48, 40], "z": 4},
+			{"role": "scarf_tail", "parent": "scarf", "anchor": [52, 42], "z": 3},
 		],
 	},
 }
@@ -156,6 +160,7 @@ const NAME_HINTS := {
 	"weapon": ["weapon", "sword", "武器", "剑"],
 	"wing": ["wing", "翼", "翅膀"],
 	"face": ["expression", "face", "表情"],
+	"eye": ["eye", "眼睛", "眼"],
 	"shirt": ["shirt", "上衣"],
 }
 
@@ -178,7 +183,7 @@ static func guess_role(id: String, title: String = "", allowed: Array = []) -> S
 					best_score = hint.length()
 	if best.is_empty():
 		return ""
-	var sided := ["arm", "forearm", "hand", "leg", "shin", "foot", "ear", "wing"]
+	var sided := ["arm", "forearm", "hand", "leg", "shin", "foot", "ear", "wing", "eye"]
 	if best in sided:
 		var side := ""
 		var lower := id.to_lower() + " " + title.to_lower()

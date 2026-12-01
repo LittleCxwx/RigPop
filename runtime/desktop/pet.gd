@@ -17,14 +17,25 @@ const MENU_FONT = preload("res://assets/NotoSansSC-VF.ttf")
 enum Mode { PET, FOCUS, FIXED }
 const MODE_MENU_START := 10
 const BACKGROUND_MOVE_DELAY := 0.2
+const ANIMATION_MARGIN := 48.0
+const LAYERED_MARGIN := 32.0
 
 var doc: RefCounted
 var view: Node2D
+var canvas: SubViewport
+var frame_presented := false
+var surface_focused := false
 var menu: PopupMenu
 var tray := -1
 var dragging := false
 var drag_offset := Vector2i.ZERO
+var mouse_region := PackedVector2Array()
+var fitted_scale := 0.0
+var body_bounds := Rect2()
 var elapsed := 0.0
+var last_tick := 0
+var blocked_until := -INF
+var motion_position := Vector2.ZERO
 var action_id := "idle"
 var states: Array = []
 var state_index := 0
@@ -46,6 +57,8 @@ var dock: Window
 var handle := 0
 var foreground_before_focus := 0
 var keyboard := Keyboard.new()
+var effect_bindings: Array = []
+var custom_icon: Texture2D
 
 
 func _ready() -> void:
@@ -53,6 +66,10 @@ func _ready() -> void:
 	var path := OS.get_executable_path().get_base_dir().path_join("character/character.rigpop.json")
 	for i in range(args.size() - 1):
 		if args[i] == "--character": path = args[i + 1]
+	var icon_path := path.get_base_dir().get_base_dir().path_join("pet-icon.png")
+	if FileAccess.file_exists(icon_path):
+		var icon := Image.load_from_file(icon_path)
+		if icon != null and not icon.is_empty(): custom_icon = ImageTexture.create_from_image(icon)
 	doc = Store.new()
 	var error: String = doc.open_file(path)
 	if not error.is_empty():
@@ -61,7 +78,7 @@ func _ready() -> void:
 		return
 	var window := get_window()
 	handle = DisplayServer.window_get_native_handle(DisplayServer.WINDOW_HANDLE)
-	Taskbar.hide_from_taskbar(handle)
+	Taskbar.hide_from_taskbar(handle, true)
 	get_tree().auto_accept_quit = false
 	window.min_size = Vector2i(1, 1)
 	window.size = Vector2i(384, 384)
@@ -81,9 +98,25 @@ func _ready() -> void:
 	view.textures = doc.textures
 	view.scale = Vector2.ONE * int(doc.model.desktop.scale)
 	view.position = Vector2(192, 300)
-	add_child(view)
+	if Taskbar.use_layered_window(handle, true):
+		window.title = "RigPop Desktop Host"
+		Taskbar.set_topmost(handle, window.always_on_top)
+		window.transparent = false
+		RenderingServer.viewport_set_update_mode(window.get_viewport_rid(), RenderingServer.VIEWPORT_UPDATE_DISABLED)
+		canvas = SubViewport.new()
+		canvas.world_2d = World2D.new()
+		canvas.transparent_bg = true
+		canvas.disable_3d = true
+		canvas.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+		add_child(canvas)
+		canvas.add_child(view)
+		Engine.max_fps = 60
+		RenderingServer.frame_post_draw.connect(present_frame)
+	else:
+		add_child(view)
 	wander = bool(doc.model.desktop.wander)
 	states = DesktopStates.read(doc.model)
+	effect_bindings = DesktopStates.effects(doc.model)
 	configure_bindings()
 	actions.configure(doc.model)
 	build_menu()
@@ -91,6 +124,35 @@ func _ready() -> void:
 	fit_window()
 	update_mouse_region()
 	_setup_tray.call_deferred()
+
+
+func present_frame() -> void:
+	if canvas == null or tray_hidden: return
+	var image := canvas.get_texture().get_image()
+	if image == null or image.is_empty(): return
+	if image.get_format() != Image.FORMAT_RGBA8: image.convert(Image.FORMAT_RGBA8)
+	var result := Taskbar.present_pet(handle, image)
+	if result != 1:
+		push_warning("Windows layered presentation failed (%d)." % result)
+		RenderingServer.frame_post_draw.disconnect(present_frame)
+		restore_viewport.call_deferred()
+	elif not frame_presented:
+		frame_presented = true
+		Taskbar.set_visible(handle, true)
+
+
+func restore_viewport() -> void:
+	var window := get_window()
+	Taskbar.use_layered_window(handle, false)
+	window.title = "RigPop Pet · " + str(doc.model.name)
+	window.transparent = true
+	window.size = canvas.size
+	view.reparent(self, false)
+	canvas.queue_free()
+	canvas = null
+	RenderingServer.viewport_set_update_mode(window.get_viewport_rid(), RenderingServer.VIEWPORT_UPDATE_WHEN_VISIBLE)
+	update_mouse_region()
+	if not tray_hidden: Taskbar.set_visible(handle, true)
 
 
 func build_menu() -> void:
@@ -126,7 +188,8 @@ func build_menu() -> void:
 ## 托盘图标：点左键唤回/隐藏窗口，右键弹出同一套菜单。
 func _setup_tray() -> void:
 	if DisplayServer.has_feature(DisplayServer.FEATURE_STATUS_INDICATOR):
-		tray = DisplayServer.create_status_indicator(APP_ICON, "RigPop Pet · " + str(doc.model.name), tray_pressed)
+		tray = DisplayServer.create_status_indicator(custom_icon if custom_icon != null else APP_ICON,
+			"RigPop Pet · " + str(doc.model.name), tray_pressed)
 	refresh_menu()
 
 
@@ -143,7 +206,10 @@ func show_window(show_it: bool) -> void:
 	if tray_hidden == not show_it: return
 	if not Taskbar.set_visible(handle, show_it): return
 	tray_hidden = not show_it
+	if canvas != null:
+		canvas.render_target_update_mode = SubViewport.UPDATE_ALWAYS if show_it else SubViewport.UPDATE_DISABLED
 	clear_interaction()
+	if tray_hidden: keyboard.stop()
 	refresh_menu()
 	if show_it and mode == Mode.FOCUS:
 		activate_pet.call_deferred()
@@ -163,11 +229,14 @@ func open_menu(from_dock: bool = false) -> void:
 	if mode != Mode.FOCUS:
 		remember_foreground()
 	var parent: Node = dock if from_dock else self
+	if canvas != null and not from_dock: menu.transient = false
 	if menu.get_parent() != parent: menu.reparent(parent)
+	menu.transient = canvas == null or from_dock
 	menu.position = DisplayServer.mouse_get_position()
 	menu.popup()
 	if menu.visible and not menu.is_native_menu():
 		var menu_handle := DisplayServer.window_get_native_handle(DisplayServer.WINDOW_HANDLE, menu.get_window_id())
+		if canvas != null and not from_dock and get_window().always_on_top: Taskbar.set_topmost(menu_handle, true)
 		watch_menu_clicks = Taskbar.watch_menu(handle, menu_handle)
 		menu_left_down = Taskbar.key_down(handle, 0x01)
 
@@ -196,7 +265,7 @@ func remember_foreground() -> void:
 
 func activate_pet() -> void:
 	if mode != Mode.FOCUS or tray_hidden: return
-	if not Taskbar.activate(handle): get_window().grab_focus()
+	if not Taskbar.activate(handle) and canvas == null: get_window().grab_focus()
 
 
 func set_mode(next: Mode) -> void:
@@ -210,6 +279,7 @@ func set_mode(next: Mode) -> void:
 	configure_bindings()
 	get_window().set_flag(Window.FLAG_NO_FOCUS, mode != Mode.FOCUS)
 	get_window().set_flag(Window.FLAG_MOUSE_PASSTHROUGH, mode == Mode.FIXED)
+	if canvas != null: Taskbar.set_pet_mode(handle, mode)
 	if mode == Mode.FIXED:
 		show_dock()
 	elif dock != null:
@@ -238,7 +308,7 @@ func show_dock() -> void:
 		dock.set_flag(Window.FLAG_NO_FOCUS, true)
 		add_child(dock)
 		var button := TextureButton.new()
-		button.texture_normal = MARK
+		button.texture_normal = custom_icon if custom_icon != null else MARK
 		button.ignore_texture_size = true
 		button.stretch_mode = TextureButton.STRETCH_KEEP_ASPECT_CENTERED
 		button.tooltip_text = "RigPop · 桌宠菜单"
@@ -257,11 +327,19 @@ func show_dock() -> void:
 func configure_bindings() -> void:
 	router.bindings = []
 	var bound_movement := {}
+	var key_counts := {}
+	for binding in doc.model.bindings:
+		var name := str(binding.key).to_upper()
+		key_counts[name] = int(key_counts.get(name, 0)) + 1
 	for binding in doc.model.bindings:
 		if binding.gesture == "hold":
 			if mode == Mode.FIXED: continue
 			bound_movement[str(binding.key).to_upper()] = true
-		router.bindings.append(binding)
+		var desktop_binding: Dictionary = binding.duplicate()
+		if (binding.gesture == "tap" and DesktopStates.is_jump(binding.command)
+				and key_counts[str(binding.key).to_upper()] == 1 and OS.find_keycode_from_string(binding.key) != KEY_NONE):
+			desktop_binding.gesture = "press"
+		router.bindings.append(desktop_binding)
 	if mode != Mode.FIXED:
 		for key in DesktopStates.FALLBACK_MOVEMENT:
 			if not bound_movement.has(key):
@@ -269,19 +347,24 @@ func configure_bindings() -> void:
 	var used := {}
 	for binding in router.bindings:
 		used[str(binding.key).to_upper()] = true
-	for i in states.size():
-		var code := OS.find_keycode_from_string(str(states[i].key))
-		if code == KEY_NONE or code == KEY_ESCAPE: continue
-		var key := OS.get_keycode_string(code)
-		if used.has(key.to_upper()): continue
-		used[key.to_upper()] = true
-		router.bindings.append({"key": key, "gesture": "press", "command": DesktopStates.COMMAND_PREFIX + str(i)})
+	for group in [[states, DesktopStates.COMMAND_PREFIX], [effect_bindings, DesktopStates.FX_PREFIX]]:
+		var items: Array = group[0]
+		for i in items.size():
+			if not items[i] is Dictionary: continue
+			var code := OS.find_keycode_from_string(str(items[i].get("key", "")))
+			if code == KEY_NONE or code == KEY_ESCAPE: continue
+			var key := OS.get_keycode_string(code)
+			if used.has(key.to_upper()): continue
+			used[key.to_upper()] = true
+			router.bindings.append({"key": key, "gesture": "press", "command": str(group[1]) + str(i)})
 	keyboard.configure(handle, router.bindings if mode != Mode.FOCUS else [])
+	if tray_hidden: keyboard.stop()
 
 
 func clear_interaction() -> void:
 	router.clear()
-	keyboard.reset()
+	if tray_hidden: keyboard.stop()
+	else: keyboard.reset()
 	dragging = false
 	right_pending = false
 	resizing = false
@@ -296,6 +379,7 @@ func menu_command(id: int) -> void:
 			menu.set_item_checked(menu.get_item_index(1), wander)
 		2:
 			get_window().always_on_top = not get_window().always_on_top
+			if canvas != null: Taskbar.set_topmost(handle, get_window().always_on_top)
 			menu.set_item_checked(menu.get_item_index(2), get_window().always_on_top)
 		3: get_tree().quit()
 		4: show_window(false)
@@ -306,6 +390,11 @@ func menu_command(id: int) -> void:
 
 func execute(command: String) -> void:
 	if not actions.active.is_empty(): return
+	if command.begins_with(DesktopStates.FX_PREFIX):
+		var index := command.trim_prefix(DesktopStates.FX_PREFIX).to_int()
+		if index >= 0 and index < effect_bindings.size():
+			view.trigger_effect(effect_bindings[index])
+		return
 	if command.begins_with(DesktopStates.COMMAND_PREFIX):
 		var next := command.trim_prefix(DesktopStates.COMMAND_PREFIX).to_int()
 		if next >= 0 and next < states.size() and next != state_index:
@@ -319,42 +408,69 @@ func execute(command: String) -> void:
 	if selected.lock_jump and (DesktopStates.is_jump(command) or DesktopStates.is_jump(resolved)): return
 	if actions.play(resolved, DesktopStates.ACTION_LIMIT):
 		action_id = resolved
+		var clip := Character.find_action(doc.model, resolved)
+		blocked_until = elapsed + minf(DesktopStates.ACTION_LIMIT, float(clip.frames) / maxf(1.0, float(clip.fps)))
 		router.clear()
 
 
 func _process(delta: float) -> void:
+	var now := Time.get_ticks_usec()
+	var duration := float(now - last_tick) / 1000000.0 if last_tick > 0 else delta
+	last_tick = now
+	step_runtime(duration)
+
+
+func step_runtime(delta: float) -> void:
 	if view == null: return
 	close_menu_on_outside_click()
 	if tray_hidden: return
+	if canvas != null:
+		# A non-activating Win32 window can lose button-up when the cursor leaves it.
+		if dragging and not Taskbar.key_down(handle, 0x01): dragging = false
+		if right_pending and not Taskbar.key_down(handle, 0x02): finish_right()
+		if mode == Mode.FOCUS:
+			var focused := Taskbar.pet_has_focus(handle)
+			if surface_focused and not focused: clear_interaction()
+			surface_focused = focused
+			if Taskbar.take_exit_focus_request(handle): set_mode(Mode.PET)
 	elapsed += delta
-	var accepting_input: bool = actions.active.is_empty()
 	actions.advance(delta)
-	if mode != Mode.FOCUS and not menu.visible:
-		for command in keyboard.poll(router, elapsed, accepting_input): execute(command)
+	var accepting_input: bool = actions.active.is_empty() and not menu.visible
+	if mode != Mode.FOCUS:
+		for command in keyboard.poll(router, elapsed, accepting_input, blocked_until): execute(command)
 	if accepting_input:
 		for command in router.advance(elapsed): execute(command)
 	var window := get_window()
+	var previous_origin := Vector2(window.position) + view.position
 	var move_cutoff := elapsed - BACKGROUND_MOVE_DELAY if mode == Mode.PET else INF
 	var movement_locked: bool = not actions.active.is_empty() or states[state_index].lock_movement
 	var moving: Vector2 = Vector2.ZERO if movement_locked else router.movement(move_cutoff)
 	if right_pending: resize_from_pointer(DisplayServer.mouse_get_position())
 	if dragging:
-		window.position = DisplayServer.mouse_get_position() - drag_offset - Vector2i(view.position.round())
+		var target := DisplayServer.mouse_get_position() - drag_offset - Vector2i(view.position.round())
+		if target != window.position: window.position = target
 		window_position = Vector2(window.position)
 	elif not menu.visible and not right_pending and mode != Mode.FIXED:
 		if wander and moving == Vector2.ZERO and not movement_locked: moving.x = direction
 	if moving != Vector2.ZERO and not dragging and not right_pending and not menu.visible:
 		window_position += moving * 90 * delta
 		var screen := DisplayServer.screen_get_usable_rect(window.current_screen)
-		window_position.x = clampf(window_position.x, screen.position.x - 90, screen.end.x - window.size.x + 90)
-		window_position.y = clampf(window_position.y, screen.position.y - 90, screen.end.y - window.size.y + 60)
-		window.position = Vector2i(window_position.round())
-		if window.position.x <= screen.position.x - 90 or window.position.x + window.size.x >= screen.end.x + 90: direction *= -1
+		var origin := window_position + view.position
+		var low := Vector2(screen.position) - Vector2(90, 90) - body_bounds.position
+		var high := (Vector2(screen.end) + Vector2(90, 60) - body_bounds.end).max(low)
+		if moving.x * direction > 0 and (origin.x <= low.x or origin.x >= high.x): direction *= -1
+		window_position = origin.clamp(low, high) - view.position
+		var target := Vector2i(window_position.round())
+		if window.position != target: window.position = target
 	if moving.x != 0: view.mirrored = moving.x < 0
 	update_pose(moving)
-	fit_window()
-	view.queue_redraw()
-	update_mouse_region()
+	var travel := (Vector2(window.position) + view.position - previous_origin) / view.scale.x
+	motion_position += travel
+	var drag_speed := travel.x / delta if dragging and delta > 0.0 else 0.0
+	view.refresh_motion(delta, motion_position, drag_speed)
+	var body_points := artwork_points(false)
+	fit_bounds(body_points)
+	update_mouse_region(body_points)
 
 
 func update_pose(moving: Vector2) -> void:
@@ -378,53 +494,94 @@ func update_pose(moving: Vector2) -> void:
 			"frame": DesktopStates.pose_frame(state_clip, elapsed - state_started)})
 	action_id = str(actions.active.back().clip.id) if not actions.active.is_empty() else base_id
 	var clock: float = float(primary.clock) if not primary.is_empty() else elapsed
-	view.frame = (DesktopStates.pose_frame(clip, elapsed - state_started) if use_state_pose
-		else int(clock * float(clip.get("fps", 8))) % maxi(1, int(clip.get("frames", 8))))
+	if use_state_pose:
+		view.frame = View.sample_frame(clip, elapsed - state_started) if clip.get("loop", false) else float(clip.frames) - 1.0
+	else:
+		view.frame = View.sample_frame(clip, clock, primary.is_empty())
 
 
-func artwork_points() -> PackedVector2Array:
+func artwork_points(include_effects: bool = true) -> PackedVector2Array:
 	var clip := Character.find_action(doc.model, view.action_id)
-	var transforms := Character.transforms(doc.model, clip, view.frame, {}, 0, view.layers)
+	var transforms: Dictionary = view.pose_transforms()
 	var points := PackedVector2Array()
 	for p in doc.model.parts:
 		var pose := Character.layered_pose(clip, p.id, view.frame, {}, 0, view.layers)
-		if not p.visible or not pose.get("visible", true) or not transforms.has(p.id): continue
+		if not transforms.has(p.id) or not Character.visible_with_parent(doc.model, p, clip, view.frame, {}, 0, view.layers): continue
 		var asset := str(pose.get("asset", p.asset))
 		if not doc.images.has(asset): continue
 		var used: Rect2i = doc.images[asset].get_used_rect()
 		if used.size == Vector2i.ZERO: continue
-		for corner in [Vector2(used.position), Vector2(used.end.x, used.position.y), Vector2(used.end), Vector2(used.position.x, used.end.y)]:
-			var pos: Vector2 = transforms[p.id] * (corner - Character.vec(p.pivot))
+		for point in view.art_outline(p, Rect2(used)):
+			var pos: Vector2 = transforms[p.id] * point
 			if view.mirrored: pos.x = -pos.x
 			points.append(pos * view.scale)
+	if include_effects:
+		append_effect_points(points)
 	return points
 
 
+func append_effect_points(points: PackedVector2Array) -> void:
+	for cell in view.drawn_effects:
+		var box: Rect2 = cell.box
+		for corner in [box.position, Vector2(box.end.x, box.position.y), box.end, Vector2(box.position.x, box.end.y)]:
+			points.append(corner * view.scale)
+
+
 func fit_window() -> void:
-	var points := artwork_points()
-	if points.is_empty(): return
-	var bounds := Rect2(points[0], Vector2.ZERO)
-	for point in points: bounds = bounds.expand(point)
-	bounds = bounds.grow(24)
-	var previous := get_window().position
+	fit_bounds(artwork_points(false))
+
+
+func canvas_size() -> Vector2i:
+	return canvas.size if canvas != null else get_window().size
+
+
+func fit_bounds(body_points: PackedVector2Array) -> void:
+	if not body_points.is_empty():
+		body_bounds = Rect2(body_points[0], Vector2.ZERO)
+		for point in body_points: body_bounds = body_bounds.expand(point)
+		body_bounds = body_bounds.grow(24)
+	var effects := PackedVector2Array()
+	append_effect_points(effects)
+	if body_points.is_empty() and effects.is_empty(): return
+	var bounds := body_bounds if not body_points.is_empty() else Rect2(effects[0], Vector2.ZERO)
+	for point in effects: bounds = bounds.expand(point)
+	var window := get_window()
+	var current := Rect2(-view.position, Vector2(canvas_size()))
+	var margin := (LAYERED_MARGIN if canvas != null else ANIMATION_MARGIN) * view.scale.x
+	if fitted_scale != view.scale.x:
+		bounds = bounds.grow(maxf(24, margin))
+		fitted_scale = view.scale.x
+	else:
+		bounds = bounds.grow(4)
+		if current.encloses(bounds): return
+		# Extend only the edges reached by oversized custom art or effects.
+		var start := Vector2(bounds.position.x - margin if bounds.position.x < current.position.x else current.position.x,
+			bounds.position.y - margin if bounds.position.y < current.position.y else current.position.y)
+		var end := Vector2(bounds.end.x + margin if bounds.end.x > current.end.x else current.end.x,
+			bounds.end.y + margin if bounds.end.y > current.end.y else current.end.y)
+		bounds = Rect2(start, end - start)
+	var previous := window.position
 	var origin := Vector2(previous) + view.position
 	view.position = -bounds.position.floor()
-	get_window().size = Vector2i(bounds.size.ceil()).max(Vector2i(64, 64))
-	get_window().position = Vector2i((origin - view.position).round())
-	window_position += Vector2(get_window().position - previous)
+	var next_size := Vector2i(bounds.end.ceil() + view.position).max(Vector2i(64, 64))
+	var next_position := Vector2i((origin - view.position).round())
+	if canvas != null:
+		if canvas.size != next_size: canvas.size = next_size
+	if window.size != next_size: window.size = next_size
+	if window.position != next_position: window.position = next_position
+	window_position += Vector2(window.position - previous)
 
 
-func update_mouse_region() -> void:
-	if mode == Mode.FIXED: return
-	if dragging or right_pending:
-		DisplayServer.window_set_mouse_passthrough(PackedVector2Array())
-		return
-	var points := artwork_points()
+func update_mouse_region(body_points: PackedVector2Array = PackedVector2Array()) -> void:
+	if canvas != null or mode == Mode.FIXED: return
+	var points := body_points.duplicate() if not body_points.is_empty() else artwork_points(false)
+	append_effect_points(points)
 	for i in points.size(): points[i] += view.position
-	if points.size() >= 3:
-		DisplayServer.window_set_mouse_passthrough(Geometry2D.convex_hull(points))
-	else:
-		DisplayServer.window_set_mouse_passthrough(PackedVector2Array())
+	var region := Geometry2D.convex_hull(points) if points.size() >= 3 else PackedVector2Array()
+	for i in region.size(): region[i] = region[i].round()
+	if region == mouse_region: return
+	mouse_region = region
+	DisplayServer.window_set_mouse_passthrough(region)
 
 
 func resize_from_pointer(pointer: Vector2i) -> void:
@@ -444,7 +601,6 @@ func finish_right() -> void:
 	resizing = false
 	if clicked:
 		open_menu()
-	update_mouse_region()
 
 
 func _input(event: InputEvent) -> void:
@@ -454,7 +610,6 @@ func _input(event: InputEvent) -> void:
 			dragging = event.pressed
 			if dragging:
 				drag_offset = DisplayServer.mouse_get_position() - get_window().position - Vector2i(view.position.round())
-			update_mouse_region()
 		if event.button_index == MOUSE_BUTTON_RIGHT:
 			if event.pressed:
 				right_pending = true
@@ -462,7 +617,6 @@ func _input(event: InputEvent) -> void:
 				right_origin = DisplayServer.mouse_get_position()
 				right_scale = int(view.scale.x)
 			else: finish_right()
-			update_mouse_region()
 			return
 	if event is InputEventKey and not event.echo:
 		if mode != Mode.FOCUS: return
@@ -483,6 +637,11 @@ func _notification(what: int) -> void:
 		else: get_tree().quit()
 
 func _exit_tree() -> void:
+	if canvas != null:
+		if RenderingServer.frame_post_draw.is_connected(present_frame):
+			RenderingServer.frame_post_draw.disconnect(present_frame)
+		Taskbar.use_layered_window(handle, false)
+	keyboard.stop()
 	stop_menu_watch()
 	if tray >= 0:
 		DisplayServer.delete_status_indicator(tray)

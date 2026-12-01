@@ -16,26 +16,49 @@ var handle := 0
 var watched := {}
 var pressed := {}
 var suspended := true
+var native_events := false
+var keys_by_code := {}
 
 func configure(window_handle: int, bindings: Array) -> void:
 	handle = window_handle
 	watched.clear()
+	keys_by_code.clear()
+	if Windows.available():
+		for binding in bindings:
+			if watched.has(binding.key): continue
+			var key := OS.find_keycode_from_string(binding.key)
+			var virtual_key := to_virtual_key(key)
+			if virtual_key != 0:
+				watched[binding.key] = virtual_key
+				if not keys_by_code.has(virtual_key): keys_by_code[virtual_key] = []
+				keys_by_code[virtual_key].append(binding.key)
 	reset()
-	if not Windows.available(): return
-	for binding in bindings:
-		if watched.has(binding.key): continue
-		var key := OS.find_keycode_from_string(binding.key)
-		var virtual_key := to_virtual_key(key)
-		if virtual_key != 0:
-			watched[binding.key] = virtual_key
 
 func reset() -> void:
 	pressed.clear()
 	suspended = true
+	native_events = Windows.watch_keys(handle, not watched.is_empty()) and not watched.is_empty()
+	if native_events:
+		for key in keys_by_code: Windows.watch_key(handle, key)
 
-func poll(router: RefCounted, now: float, accept_input: bool = true) -> Array[String]:
+func stop() -> void:
+	Windows.watch_keys(handle, false)
+	native_events = false
+
+func poll(router: RefCounted, now: float, accept_input: bool = true, since: float = -INF) -> Array[String]:
 	var commands: Array[String] = []
 	if watched.is_empty(): return commands
+	if native_events:
+		for _i in 256:
+			var event := Windows.next_key_event(handle)
+			if event == 0: break
+			var when := now - float(event >> 10) * 0.001
+			if not accept_input or when < since: continue
+			var down := (event & 256) != 0
+			if down and (event & 512) != 0: continue
+			for name in keys_by_code.get(event & 255, []):
+				commands.append_array(router.feed(name, down, when))
+		return commands
 	var shortcut := (Windows.key_down(handle, 0x11) or Windows.key_down(handle, 0x12)
 		or Windows.key_down(handle, 0x5b) or Windows.key_down(handle, 0x5c))
 	for name in watched:

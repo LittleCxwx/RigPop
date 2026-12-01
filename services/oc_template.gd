@@ -26,7 +26,11 @@ static func make() -> RefCounted:
 	add_layer(doc, anchors, "head", "body", Vector2i(50, 36), Rect2i(31, 3, 38, 37), 15,
 		path("M33 21C33 10 40 5 50 5C60 5 67 10 67 21C67 31 60 37 50 37C40 37 33 31 33 21Z", PAPER))
 	add_layer(doc, anchors, "face", "head", Vector2i(50, 23), Rect2i(36, 16, 28, 19), 16,
-		'<path d="M42 21v3m16-3v3m-11 4q3 3 6 0" fill="none" stroke="%s" stroke-width="1.7" stroke-linecap="round"/>' % INK)
+		face_line("M47 28q3 3 6 0"))
+	for side in ["l", "r"]:
+		var center := 42 if side == "l" else 58
+		add_layer(doc, anchors, "eye_" + side, "face", Vector2i(center, 22), Rect2i(center - 5, 16, 10, 12), 17,
+			face_line("M%d 21v3" % center))
 	for suffix in ["l", "r"]:
 		var sign_x := -1 if suffix == "l" else 1
 		var x := func(offset: int) -> int: return 50 + sign_x * offset
@@ -53,34 +57,98 @@ static func make() -> RefCounted:
 		'<path d="M50 47v15m3-9h2" stroke="#655493" stroke-width="1.2" stroke-linecap="round"/>', false)
 	add_layer(doc, anchors, "hair", "head", Vector2i(50, 15), Rect2i(31, 1, 38, 26), 17,
 		path("M33 19C33 8 41 3 51 3C62 3 68 10 66 22C63 21 58 17 56 13C53 17 47 20 42 21L43 16Q39 20 33 23Z", "#d9d4e3"), false)
-	add_layer(doc, anchors, "scarf", "body", Vector2i(50, 41), Rect2i(38, 35, 27, 23), 12,
-		path("M42 36Q50 41 58 36L60 41L57 44L62 52L58 55L52 45Q45 46 40 41Z", "#e5a494"), false)
+	add_layer(doc, anchors, "scarf", "body", Vector2i(50, 41), Rect2i(38, 34, 24, 13), 12,
+		path("M42 36Q50 41 58 36L60 41Q54 47 46 45L40 41Z", "#e5a494"), false)
+	add_layer(doc, anchors, "scarf_tail", "scarf", Vector2i(55, 42), Rect2i(49, 38, 25, 29), 11,
+		path("M53 40Q57 39 59 41Q62 49 71 58L66 63Q57 57 51 44Z", "#e5a494"))
 
 	for preset in ["idle", "walk", "run", "wave", "jump", "tail_wag"]:
 		var clip := Presets.apply(Presets.build(preset, Rig.BIPED), model)
+		clip.interpolation = "smooth"
 		model.actions.append(clip)
 	var wave := Character.find_action(model, "wave")
 	for frame in [0, 2, 4, 6]:
 		Character.set_key(wave, "forearm_r", frame, {"rotation": -28 if frame % 4 == 0 else -55})
+	wave.effects = [{"frame": 3, "preset": "spark", "part": "hand_r", "size": 0.65}]
 	var jump := Character.find_action(model, "jump")
-	for id in ["shin_l", "shin_r"]:
-		Character.set_key(jump, id, 1, {"rotation": 12 if id == "shin_l" else -12})
-		Character.set_key(jump, id, 3, {"rotation": -25 if id == "shin_l" else 25})
-		Character.set_key(jump, id, 7, {"rotation": 0})
+	animate_jump(jump)
+	for part in model.parts:
+		if part.id.begins_with("shin_") or part.id.begins_with("forearm_"):
+			part.lock_bone_length = true
+			part.rotation_limit = [-105, 105]
+		if part.id in ["scarf", "face", "eye_l", "eye_r"]:
+			part.physics_pinned = true
+		if part.id in ["scarf_tail", "face", "eye_l", "eye_r"]:
+			part.inherit_visibility = true
+		if part.id == "scarf_tail":
+			part.spring = {"enabled": true, "bend": true, "axis_angle": 49, "pin": 3, "limit": 44,
+				"stiffness": 74, "damping": 8, "weight": 1}
+		if part.id == "tail":
+			part.spring = {"enabled": true, "bend": true, "axis_angle": -14, "pin": 4, "limit": 38,
+				"stiffness": 67, "damping": 8.5, "weight": 1}
+		if part.id == "hair":
+			part.spring = {"enabled": true, "bend": true, "axis_angle": 90, "pin": 7, "limit": 24,
+				"stiffness": 57, "damping": 10, "weight": 0.72}
 	var happy := Character.action("happy", "开心", 8)
 	happy.loop = false
 	happy.overlay = true
 	var face: Dictionary = Character.find_part(model, "face")
 	var happy_face := "assets/face_happy.png"
 	doc.images[happy_face] = render(Rect2i(36, 16, 28, 19),
-		'<path d="M40 24q2-4 4 0m12 0q2-4 4 0m-13 3h6q-3 6-6 0z" fill="none" stroke="%s" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>' % INK)
+		face_line("M47 27h6q-3 6-6 0z"))
 	Character.set_key(happy, face.id, 0, {"asset": happy_face})
 	model.actions.append(happy)
 	add_states(doc, jump)
+	add_eye_actions(doc)
 	model.bindings.back().command = "jump"
 	model.bindings.append({"key": "H", "gesture": "tap", "command": "happy"})
 	doc.refresh_textures()
 	return doc
+
+static func add_eye_actions(doc: RefCounted) -> void:
+	var model: Dictionary = doc.model
+	var happy := Character.find_action(model, "happy")
+	var angry := Character.find_action(model, "angry")
+	var blink := Character.action("blink", "眨眼", 6)
+	blink.fps = 24.0
+	blink.overlay = true
+	blink.merge_pose = true
+	blink.loop = false
+	for side in ["l", "r"]:
+		var id: String = "eye_" + side
+		var x := 42 if side == "l" else 58
+		var region := Rect2i(x - 5, 16, 10, 12)
+		var closed := "assets/%s_closed.png" % id
+		var pleased := "assets/%s_happy.png" % id
+		var upset := "assets/%s_angry.png" % id
+		doc.images[closed] = render(region, face_line("M%d 23h4" % (x - 2)))
+		doc.images[pleased] = render(region, face_line("M%d 24q2-4 4 0" % (x - 2)))
+		var eyebrow := "l4 2" if side == "l" else "l4-2"
+		doc.images[upset] = render(region, face_line("M%d %d%sM%d 23v2" % [x - 2, 20 if side == "l" else 22, eyebrow, x]))
+		Character.set_key(happy, id, 0, {"asset": pleased})
+		Character.set_key(angry, id, 0, {"asset": upset})
+		Character.set_key(blink, id, 1, {"asset": closed})
+		Character.set_key(blink, id, 5, {})
+	model.actions.append(blink)
+
+static func animate_jump(jump: Dictionary) -> void:
+	jump.frames = 16
+	jump.fps = 16.0
+	jump.tracks.clear()
+	jump.effects = [{"frame": 10, "preset": "dust", "part": "", "size": 0.76}]
+	jump.foot_contact = [[0, 3], [10, 15]]
+	for row in [[0, 0], [2, 5], [3, 2], [6, -21], [8, -14], [10, 0], [11, 5], [13, 1], [15, 0]]:
+		Character.set_key(jump, "body", row[0], {"position": [0, row[1]]})
+	for row in [[0, 0], [2, 9], [4, -10], [7, -4], [10, 3], [11, 8], [15, 0]]:
+		Character.set_key(jump, "head", row[0], {"rotation": row[1]})
+	for side in ["l", "r"]:
+		var direction := -1 if side == "l" else 1
+		for row in [[0, 0], [2, 24], [6, -62], [8, -39], [11, 28], [15, 0]]:
+			Character.set_key(jump, "arm_" + side, row[0], {"rotation": row[1] * direction})
+		for row in [[0, 0], [2, 16], [6, -23], [8, -17], [10, 0], [11, 18], [15, 0]]:
+			Character.set_key(jump, "leg_" + side, row[0], {"rotation": row[1] * direction})
+		for row in [[0, 0], [2, -22], [6, 40], [8, 29], [10, 0], [11, -21], [15, 0]]:
+			Character.set_key(jump, "shin_" + side, row[0], {"rotation": row[1] * direction})
 
 static func add_states(doc: RefCounted, jump: Dictionary) -> void:
 	var model: Dictionary = doc.model
@@ -89,15 +157,17 @@ static func add_states(doc: RefCounted, jump: Dictionary) -> void:
 	angry.overlay = true
 	var art := "assets/face_angry.png"
 	doc.images[art] = render(Rect2i(36, 16, 28, 19),
-		'<path d="M40 20l4 2m16-2l-4 2m-13 1v2m14-2v2m-10 5q3-3 6 0" fill="none" stroke="%s" stroke-width="1.7" stroke-linecap="round"/>' % INK)
+		face_line("M47 30q3-3 6 0"))
 	Character.set_key(angry, "face", 0, {"asset": art})
 	model.actions.append(angry)
-	for info in [["jump_happy", "开心跳跃", -23, -16], ["jump_angry", "生气跳跃", -12, -6]]:
+	for info in [["jump_happy", "开心跳跃", -27, -19], ["jump_angry", "生气跳跃", -15, -9]]:
 		var variant := jump.duplicate(true)
 		variant.id = info[0]
 		variant.name = info[1]
-		Character.set_key(variant, "body", 3, {"position": [0, info[2]]})
-		Character.set_key(variant, "body", 5, {"position": [0, info[3]]})
+		Character.set_key(variant, "body", 6, {"position": [0, info[2]]})
+		Character.set_key(variant, "body", 8, {"position": [0, info[3]]})
+		if variant.id == "jump_happy":
+			variant.effects.append({"frame": 3, "preset": "heart", "part": "head", "size": 0.7})
 		model.actions.append(variant)
 	var seated := Character.action("seated", "坐下姿势", 8)
 	seated.loop = false
@@ -136,6 +206,9 @@ static func add_layer(doc: RefCounted, anchors: Dictionary, id: String, parent: 
 
 static func path(data: String, fill: String) -> String:
 	return '<path d="%s" fill="%s" stroke="%s" stroke-width="2" stroke-linejoin="round"/>' % [data, fill, INK]
+
+static func face_line(data: String) -> String:
+	return '<path d="%s" fill="none" stroke="%s" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>' % [data, INK]
 
 static func render(box: Rect2i, art: String) -> Image:
 	var img := Image.new()

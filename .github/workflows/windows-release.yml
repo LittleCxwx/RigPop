@@ -87,6 +87,6 @@ jobs:
           if ($LASTEXITCODE -eq 0) {
             gh release upload $env:GITHUB_REF_NAME $archive build/SHA256SUMS.txt --clobber
           } else {
-            gh release create $env:GITHUB_REF_NAME $archive build/SHA256SUMS.txt --verify-tag --title "RigPop $($info.version) Demo" --prerelease --notes-file docs/release_notes.md
+            gh release create $env:GITHUB_REF_NAME $archive build/SHA256SUMS.txt --verify-tag --title "RigPop $($info.version) Windows Demo" --prerelease --notes-file docs/release_notes.md
           }
           if ($LASTEXITCODE -ne 0) { throw "GitHub Release publishing failed." }

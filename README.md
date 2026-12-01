@@ -16,15 +16,18 @@ RigPop is an early-stage demo. The application interface is currently in Simplif
 - Import layered PSD artwork with assembly preview, adjustable rig matching, original positions, and source preservation.
 - Edit pixels and palettes, import images, and slice regular sprite sheets.
 - Animate with position and rotation keyframes, texture changes, and layered tracks.
+- Bind child parts to parent layers and pin the base of accessories so scarves and tails can sway when a character moves.
+- Add procedural dust, hearts, and sparkles to actions or desktop shortcuts. Preview and adjust their position, color, spread, and density.
 - Configure keyboard and mouse bindings, with separate game and desktop previews.
 - Run a desktop pet from the system tray. Background controls let the foreground app keep its keyboard input, focus mode lets you control the pet, and fixed mode locks its position and lets mouse clicks pass through.
 - Assign persistent expressions or poses to keys, set state-specific actions, or lock movement and jumping while seated. One-shot actions finish before accepting new pet commands.
 - Save editable projects as portable JSON and PNG files.
 - Export editable projects, Godot character packages, and Windows desktop pet bundles.
+- Draw or import a custom icon for the exported desktop pet.
 
 ## Download
 
-Download the **0.1.2 Windows demo**. [RigPop-0.1.2-win64.zip](https://github.com/LittleCxwx/RigPop/releases/download/v0.1.2/RigPop-0.1.2-win64.zip) · [Release notes and checksum](https://github.com/LittleCxwx/RigPop/releases/tag/v0.1.2)
+Download the **0.1.3 Windows demo**. [RigPop-0.1.3-win64.zip](https://github.com/LittleCxwx/RigPop/releases/download/v0.1.3/RigPop-0.1.3-win64.zip) · [Release notes and checksum](https://github.com/LittleCxwx/RigPop/releases/tag/v0.1.3)
 
 1. Extract the entire archive into a writable folder.
 2. Run `RigPop.exe`.

@@ -3,6 +3,8 @@ extends RefCounted
 const Character = preload("res://core/character.gd")
 const MODULE := "rigpop.desktop_states"
 const COMMAND_PREFIX := "state:"
+const FX_MODULE := "rigpop.desktop_effects"
+const FX_PREFIX := "effect:"
 const FALLBACK_MOVEMENT := {"A": "move_left", "D": "move_right", "W": "move_up", "S": "move_down"}
 const ACTION_LIMIT := 5.0
 
@@ -31,6 +33,39 @@ static func resolve(model: Dictionary, selected: Dictionary, action: String) -> 
 
 static func is_jump(action: String) -> bool:
 	return action == "jump" or action.begins_with("jump_")
+
+static func effects(model: Dictionary) -> Array:
+	var stored = model.get("modules", {}).get(FX_MODULE)
+	if stored is Array:
+		var result := []
+		for item in stored:
+			if not item is Dictionary or not item.get("preset", "") in ["spark", "heart", "dust"]: continue
+			var scale = item.get("size", 1.0)
+			var entry: Dictionary = item.duplicate(true)
+			entry.name = str(item.get("name", item.preset))
+			entry.key = str(item.get("key", ""))
+			entry.part = str(item.get("part", ""))
+			entry.color = str(item.get("color", ""))
+			entry.size = clampf(float(scale), 0.5, 3.0) if Character.numeric(scale) else 1.0
+			entry.offset = item.offset if Character.valid_vector(item.get("offset")) else [0, 0]
+			if not Character.numeric(item.get("spread", 1)): entry.erase("spread")
+			if not Character.numeric(item.get("density", 1)): entry.erase("density")
+			result.append(entry)
+		return result
+	if not Character.find_action(model, "jump_happy").is_empty() and not Character.find_part(model, "head").is_empty():
+		var used := {}
+		for item in model.get("bindings", []) + read(model):
+			used[str(item.get("key", "")).to_upper()] = true
+		var defaults := [
+			{"name": "像素闪星", "key": "5", "preset": "spark", "part": "head", "size": 1.55,
+				"offset": [34, -23], "density": 5, "spread": 1.15, "pattern": "burst", "color": "3be2ed"},
+			{"name": "像素爱心", "key": "6", "preset": "heart", "part": "head", "size": 1.15,
+				"offset": [-25, -13], "density": 3, "spread": 1.15, "color": "f05b92"},
+			{"name": "落地尘粒", "key": "7", "preset": "dust", "part": "", "size": 1.15,
+				"offset": [0, 2], "density": 18, "spread": 1.15, "color": "b8a092"},
+		]
+		return defaults.filter(func(item: Dictionary) -> bool: return not used.has(item.key))
+	return []
 
 static func key_error(items: Array, bindings: Array) -> String:
 	var used := FALLBACK_MOVEMENT.duplicate()

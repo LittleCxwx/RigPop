@@ -15,8 +15,8 @@ static func _operate(handle: int, command: int, value: int = 0) -> int:
 	if not available(): return 0
 	return int(ClassDB.class_call_static("RigPopWindows", "operate", handle, command, value))
 
-static func hide_from_taskbar(handle: int) -> bool:
-	return _operate(handle, 0) == 1
+static func hide_from_taskbar(handle: int, transparent: bool = false) -> bool:
+	return _operate(handle, 0, int(transparent)) == 1
 
 static func set_visible(handle: int, visible: bool) -> bool:
 	return _operate(handle, 1, int(visible)) == 1
@@ -27,6 +27,12 @@ static func is_visible(handle: int) -> bool:
 static func is_tool_window(handle: int) -> bool:
 	var style := _operate(handle, 2)
 	return (style & 0x80) != 0 and (style & 0x40000) == 0
+
+static func is_layered_window(handle: int) -> bool:
+	return (_operate(handle, 2) & 0x80000) != 0
+
+static func is_click_through(handle: int) -> bool:
+	return (_operate(handle, 2) & 0x20) != 0
 
 static func other_foreground(handle: int) -> int:
 	return _operate(handle, 4)
@@ -48,3 +54,31 @@ static func watch_menu(handle: int, menu_handle: int) -> bool:
 
 static func clicked_outside_menu(handle: int) -> bool:
 	return _operate(handle, 10) == 1
+
+static func watch_keys(handle: int, enabled: bool) -> bool:
+	return _operate(handle, 11, int(enabled)) == 1
+
+static func watch_key(handle: int, key: int) -> void:
+	_operate(handle, 12, key)
+
+static func next_key_event(handle: int) -> int:
+	return _operate(handle, 13)
+
+static func use_layered_window(handle: int, enabled: bool) -> bool:
+	if enabled and (not available() or not ClassDB.class_has_method("RigPopWindows", "present_pet")): return false
+	return _operate(handle, 14, int(enabled)) == 1
+
+static func set_pet_mode(handle: int, mode: int) -> void:
+	_operate(handle, 15, mode)
+
+static func set_topmost(handle: int, enabled: bool) -> void:
+	_operate(handle, 16, int(enabled))
+
+static func pet_has_focus(handle: int) -> bool:
+	return _operate(handle, 17) == 1
+
+static func take_exit_focus_request(handle: int) -> bool:
+	return _operate(handle, 18) == 1
+
+static func present_pet(handle: int, image: Image) -> int:
+	return int(ClassDB.class_call_static("RigPopWindows", "present_pet", handle, image.get_width(), image.get_height(), image.get_data()))

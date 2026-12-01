@@ -65,5 +65,5 @@ func layers() -> Array:
 	var result: Array = []
 	for current in active:
 		if current.clip.get("overlay", false):
-			result.append({"clip": current.clip, "frame": int(float(current.clock) * float(current.clip.fps))})
+			result.append({"clip": current.clip, "frame": float(current.clock) * float(current.clip.fps)})
 	return result

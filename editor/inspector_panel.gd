@@ -1,4 +1,5 @@
 extends RefCounted
+const Effects = preload("res://runtime/shared/pixel_effects.gd")
 
 const Character = preload("res://core/character.gd")
 const Rig = preload("res://core/rig.gd")
@@ -126,6 +127,8 @@ func part_inspector(p: Dictionary) -> void:
 	app.gap(app.inspector, 4)
 	if joint: app.action_row(app.inspector, "添加子关节", "bone", app.add_joint)
 	else: app.action_row(app.inspector, "替换部件图片", "image", app.choose_replacement)
+	if not app.key_edit:
+		motion_fields(p)
 	if app.key_edit:
 		app.action_row(app.inspector, "删除当前关键帧", "trash", app.remove_key)
 
@@ -143,8 +146,20 @@ func part_inspector(p: Dictionary) -> void:
 				for keys in clip.tracks.values():
 					for i in range(keys.size() - 1, -1, -1):
 						if int(keys[i].frame) >= int(v): keys.remove_at(i)
+				if clip.has("effects"):
+					clip.effects = clip.effects.filter(func(cue: Dictionary) -> bool: return int(cue.frame) < int(v))
+				if clip.has("foot_contact"):
+					for span in clip.foot_contact: span[1] = mini(int(span[1]), int(v) - 1)
+					clip.foot_contact = clip.foot_contact.filter(func(span: Array) -> bool: return span[0] < span[1])
 				app.frame = mini(app.frame, int(v) - 1)))
 		app.check_field(app.inspector, "循环播放", bool(clip.loop), func(v: bool) -> void: app.edit("修改循环", func() -> void: clip.loop = v))
+		var interpolation := OptionButton.new()
+		for item in ["逐帧保持", "线性关键帧", "缓动关键帧"]: interpolation.add_item(item)
+		var modes := ["step", "linear", "smooth"]
+		interpolation.select(maxi(0, modes.find(clip.get("interpolation", "step"))))
+		interpolation.item_selected.connect(func(i: int) -> void:
+			app.edit("修改关键帧插值", func() -> void: clip.interpolation = modes[i]))
+		app.inspector.add_child(interpolation)
 		app.check_field(app.inspector, "叠加动作（仅含轨道）", bool(clip.overlay), func(v: bool) -> void: app.edit("修改动作类型", func() -> void: clip.overlay = v))
 		app.number_field(app.inspector, "动作优先级", float(clip.get("priority", 0)), -100, 100, 1, func(v: float) -> void:
 			app.edit("修改动作优先级", func() -> void: clip.priority = int(v)))
@@ -160,6 +175,85 @@ func part_inspector(p: Dictionary) -> void:
 		app.check_field(app.inspector, "播放时禁止移动", bool(clip.get("lock_movement", false)), func(v: bool) -> void:
 			app.edit("修改动作移动限制", func() -> void: clip.lock_movement = v))
 		app.action_row(app.inspector, "存为骨骼预设", "save", app.save_action_as_preset)
+		effect_fields(clip)
+
+func motion_fields(part: Dictionary) -> void:
+	if str(part.parent).is_empty(): return
+	section("关节与摆动")
+	var inherit: CheckBox = app.check_field(app.inspector, "跟随父部件显隐", part.get("inherit_visibility", false), func(value: bool) -> void:
+		app.edit("设置父级显隐绑定", func() -> void: part.inherit_visibility = value))
+	inherit.tooltip_text = "父部件隐藏时同步隐藏此部件。"
+	var pinned: CheckBox = app.check_field(app.inspector, "刚性贴合父级", part.get("physics_pinned", false), func(value: bool) -> void:
+		app.edit("设置刚性贴合", func() -> void: part.physics_pinned = value)
+		app.rebuild_inspector.call_deferred())
+	pinned.tooltip_text = "跟随父级，保留本层关键帧，关闭本层物理摆动。"
+	app.check_field(app.inspector, "保持骨长", part.get("lock_bone_length", false), func(value: bool) -> void:
+		app.edit("设置骨长约束", func() -> void: part.lock_bone_length = value))
+	var limits: Array = part.get("rotation_limit", [])
+	app.check_field(app.inspector, "限制关节角度", limits.size() == 2, func(value: bool) -> void:
+		app.edit("设置关节角度限制", func() -> void: part.rotation_limit = [-105, 105] if value else [])
+		app.rebuild_inspector.call_deferred())
+	if limits.size() == 2:
+		app.number_field(app.inspector, "最小角度 / °", limits[0], -179, 179, 1, func(value: float) -> void:
+			app.edit("设置关节最小角度", func() -> void: part.rotation_limit[0] = minf(value, float(limits[1]))))
+		app.number_field(app.inspector, "最大角度 / °", limits[1], -179, 179, 1, func(value: float) -> void:
+			app.edit("设置关节最大角度", func() -> void: part.rotation_limit[1] = maxf(value, float(limits[0]))))
+	var spring: Dictionary = part.get("spring", {})
+	if part.get("physics_pinned", false): return
+	app.check_field(app.inspector, "弹簧摆动", spring.get("enabled", false), func(value: bool) -> void:
+		app.edit("设置弹簧摆动", func() -> void:
+			part.spring = spring
+			part.spring.enabled = value)
+		app.rebuild_inspector.call_deferred())
+	if not spring.get("enabled", false): return
+	if part.get("kind", "part") != "joint":
+		var bend: CheckBox = app.check_field(app.inspector, "局部胶合与弯曲", spring.get("bend", false), func(value: bool) -> void:
+			app.edit("设置局部胶合", func() -> void:
+				part.spring.bend = value
+				if value:
+					if not part.spring.has("axis_angle"): part.spring.axis_angle = 90
+					if not part.spring.has("pin"): part.spring.pin = 3)
+			app.rebuild_inspector.call_deferred())
+		bend.tooltip_text = "从枢轴沿指定方向固定贴图，固定区之外随物理弯曲。"
+		if spring.get("bend", false):
+			app.number_field(app.inspector, "弯曲方向 / °", spring.get("axis_angle", 90), -180, 180, 1, func(value: float) -> void:
+				app.edit("修改弯曲方向", func() -> void: part.spring.axis_angle = value))
+			app.number_field(app.inspector, "胶合长度 / px", spring.get("pin", 3), 0, 512, 0.5, func(value: float) -> void:
+				app.edit("修改胶合长度", func() -> void: part.spring.pin = value))
+	for entry in [["limit", "最大摆幅 / °", 28, 1, 90], ["stiffness", "刚度", 48, 8, 180], ["damping", "阻尼", 8, 1, 40]]:
+		var setting := str(entry[0])
+		app.number_field(app.inspector, entry[1], spring.get(setting, entry[2]), entry[3], entry[4], 1, func(value: float) -> void:
+			app.edit("修改弹簧参数", func() -> void: part.spring[setting] = value))
+	app.number_field(app.inspector, "运动权重", spring.get("weight", 1), 0, 1, 0.05, func(value: float) -> void:
+		app.edit("修改运动权重", func() -> void: part.spring.weight = value))
+
+func effect_fields(clip: Dictionary) -> void:
+	section("程序特效")
+	var add := OptionButton.new()
+	add.add_item("在当前帧添加特效")
+	for preset in Effects.NAMES: add.add_item(Effects.NAMES[preset])
+	add.item_selected.connect(func(index: int) -> void:
+		if index == 0: return
+		var preset: String = Effects.NAMES.keys()[index - 1]
+		app.edit("添加程序特效", func() -> void:
+			if not clip.has("effects"): clip.effects = []
+			if clip.effects.size() < 64:
+				clip.effects.append({"preset": preset, "frame": app.frame,
+					"part": "" if preset == "dust" else app.selected, "size": 1.0}))
+		app.rebuild_inspector.call_deferred())
+	app.inspector.add_child(add)
+	for cue in clip.get("effects", []):
+		var row := HBoxContainer.new()
+		app.inspector.add_child(row)
+		var title: Label = app.label(str(Effects.NAMES.get(cue.preset, cue.preset)))
+		title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(title)
+		app.tool_button(row, "pencil", "编辑特效与生成位置", func() -> void: app.show_effect_editor(clip, cue))
+		app.tool_button(row, "trash", "删除此特效", func() -> void:
+			app.edit("删除程序特效", func() -> void: clip.effects.erase(cue))
+			app.rebuild_inspector.call_deferred())
+		app.number_field(app.inspector, "触发帧", int(cue.frame) + 1, 1, int(clip.frames), 1, func(value: float) -> void:
+			app.edit("移动特效触发帧", func() -> void: cue.frame = int(value) - 1))
 
 func pixel_inspector(p: Dictionary) -> void:
 	rule()
@@ -286,6 +380,7 @@ func desktop_inspector() -> void:
 	app.update_desktop_buttons()
 	app.action_row(app.inspector, "控制绑定", "keys", app.show_controls)
 	app.action_row(app.inspector, "状态与动作", "key", app.show_desktop_states)
+	app.action_row(app.inspector, "特效快捷键", "keys", app.show_desktop_effects)
 
 # --- 排版小工具 ---------------------------------------------------------
 

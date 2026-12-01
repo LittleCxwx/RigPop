@@ -2,7 +2,8 @@ extends RefCounted
 
 const Character = preload("res://core/character.gd")
 const Store = preload("res://services/project_store.gd")
-const SOURCE_FILES := ["core/character.gd", "core/input_router.gd", "core/action_player.gd", "services/project_store.gd", "runtime/shared/character_view.gd", "runtime/game/controller.gd", "runtime/game/character.tscn", "runtime/game/world.gd", "runtime/game/world.tscn"]
+const DesktopIcon = preload("res://exporters/desktop_icon.gd")
+const SOURCE_FILES := ["core/character.gd", "core/accessory_glue.gd", "core/input_router.gd", "core/action_player.gd", "services/project_store.gd", "runtime/shared/character_view.gd", "runtime/shared/pixel_effects.gd", "runtime/shared/secondary_motion.gd", "runtime/game/controller.gd", "runtime/game/character.tscn", "runtime/game/world.gd", "runtime/game/world.tscn"]
 
 static func write(path: String, text: String) -> String:
 	if DirAccess.make_dir_recursive_absolute(path.get_base_dir()) != OK: return "无法创建导出目录"
@@ -11,7 +12,7 @@ static func write(path: String, text: String) -> String:
 	file.store_string(text)
 	return ""
 
-static func export_package(doc: RefCounted, directory: String, target: String) -> Dictionary:
+static func export_package(doc: RefCounted, directory: String, target: String, icon: Image = null) -> Dictionary:
 	var errors := Character.validate(doc.model)
 	if not errors.is_empty(): return {"error": "\n".join(errors), "path": ""}
 	var basename := "RigPop_%s_%s_%d" % [doc.model.id, {"Godot": "godot", "桌宠": "pet", "工程": "project"}.get(target, "project"), Time.get_unix_time_from_system()]
@@ -49,15 +50,19 @@ static func export_package(doc: RefCounted, directory: String, target: String) -
 				return {"error": "缺少预构建桌宠宿主 " + filename + "。请先执行 tools/build.ps1。工程仍完整保留。", "path": staging}
 			if DirAccess.make_dir_recursive_absolute(staging.path_join(filename).get_base_dir()) != OK:
 				return {"error": "桌宠宿主目录创建失败", "path": staging}
-			if DirAccess.copy_absolute(host_root.path_join(filename), staging.path_join(filename)) != OK:
+			var destination: String = DesktopIcon.STAGED_EXE if icon != null and filename == "RigPopPet.exe" else filename
+			if DirAccess.copy_absolute(host_root.path_join(filename), staging.path_join(destination)) != OK:
 				return {"error": "桌宠宿主复制失败", "path": staging}
+		if icon != null:
+			error = DesktopIcon.apply(icon, staging)
+			if not error.is_empty(): return {"error": error, "path": staging}
 	var application_version := str(ProjectSettings.get_setting("application/config/version"))
 	var manifest := {"package_format_version": 1, "runtime_api_version": 1, "application_version": application_version, "godot_version": "4.7.2", "id": doc.model.id,
 		"name": doc.model.name, "target": target, "character": character_relative, "actions": doc.model.actions,
 		"entry_scene": data_relative + "/character.tscn" if target == "Godot" else "", "entry_executable": "RigPopPet.exe" if target == "桌宠" else "",
 		"commands": ["move_left", "move_right", "move_up", "move_down"],
 		"coordinates": {"unit": "pixel", "origin": "feet", "positive_y": "down"},
-		"limitations": ["No combat ability handlers", "No PSD parser", "No secondary motion solver"],
+		"limitations": ["No combat ability handlers", "No PSD parser", "No Live2D model import"],
 		"required_modules": ["rigpop.shared.v1"], "runtime_sources": SOURCE_FILES if target == "Godot" else []}
 	error = write(staging.path_join("manifest.json"), JSON.stringify(manifest, "\t"))
 	if not error.is_empty(): return {"error": error, "path": staging}

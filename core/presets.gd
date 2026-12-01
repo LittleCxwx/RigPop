@@ -191,6 +191,9 @@ static func apply(clip: Dictionary, model: Dictionary, names_by_role: Dictionary
 		else:
 			missing.append(role)
 	result.tracks = tracks
+	for cue in result.get("effects", []):
+		var anchor := str(cue.get("part", ""))
+		if anchor.begins_with("role:"): cue.part = roles.get(anchor.substr(5), "")
 	if names_by_role.has("clip"):
 		result.name = names_by_role.clip
 	if not missing.is_empty():
@@ -221,6 +224,10 @@ static func extract(clip: Dictionary, model: Dictionary) -> Dictionary:
 		by_role["role:" + str(role)] = keys
 	var result := clip.duplicate(true)
 	result.tracks = by_role
+	for cue in result.get("effects", []):
+		var anchor := str(cue.get("part", ""))
+		if not anchor.is_empty():
+			cue.part = "role:" + str(role_of[anchor]) if role_of.has(anchor) else ""
 	result.rig = Rig.detect(model)
 	var motion_scale := float(model.get("modules", {}).get("rigpop.rig", {}).get("motion_scale", 1.0))
 	for keys in by_role.values():

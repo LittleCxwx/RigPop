@@ -6,6 +6,11 @@ const Store = preload("res://services/project_store.gd")
 const History = preload("res://core/history.gd")
 const Router = preload("res://core/input_router.gd")
 const Exporter = preload("res://exporters/package_exporter.gd")
+const Effects = preload("res://runtime/shared/pixel_effects.gd")
+const DesktopStates = preload("res://core/desktop_states.gd")
+const Glue = preload("res://core/accessory_glue.gd")
+const IconImport = preload("res://services/icon_import.gd")
+const SecondaryMotion = preload("res://runtime/shared/secondary_motion.gd")
 var passed := 0
 var failures: Array[String] = []
 var report := {}
@@ -22,6 +27,88 @@ func expect(condition: bool, message: String) -> void:
 		failures.append(message)
 		push_error("FAIL " + message)
 
+func check_glued_accessories(model: Dictionary) -> void:
+	var scarf := Character.find_part(model, "scarf")
+	var ribbon := Character.find_part(model, "scarf_tail")
+	var eye := Character.find_part(model, "eye_l")
+	expect(ribbon.parent == scarf.id and eye.parent == "face" and Character.find_part(model, "face").parent == "head",
+		"ribbon and eyes use the intended parent chain")
+	expect(not Character.visible_with_parent(model, ribbon, {}, 0), "ribbon is hidden when parent scarf is hidden")
+	var rest := Character.transforms(model, {}, 0)
+	var pinned := Character.transforms(model, {}, 0, {}, 0, [], {"scarf": 35, "eye_l": 22})
+	expect(rest.scarf.is_equal_approx(pinned.scarf) and rest.eye_l.is_equal_approx(pinned.eye_l), "rigid glue ignores local physics offsets")
+	var blink := Character.find_action(model, "blink")
+	var eyes := Character.action("test", "Test", 2)
+	Character.set_key(eyes, "head", 0, {"rotation": 15})
+	Character.set_key(eyes, "eye_l", 0, {"position": [1, 0]})
+	var pose := Character.transforms(model, eyes, 0, {}, 0, [], {"eye_l": 30})
+	var local: Transform2D = pose.face.affine_inverse() * pose.eye_l
+	expect(local.origin.is_equal_approx(Character.vec(eye.position) + Vector2.RIGHT)
+		and absf(local.get_rotation()) < 0.001, "eye follows the face and preserves local keyframes")
+	var mood := Character.find_action(model, "happy")
+	var before := Character.layered_pose({}, "eye_l", 0, {}, 0, [{"clip": mood, "frame": 0}, {"clip": blink, "frame": 0}])
+	var closed := Character.layered_pose({}, "eye_l", 0, {}, 0, [{"clip": mood, "frame": 0}, {"clip": blink, "frame": 2}])
+	expect(str(before.asset).ends_with("_happy.png") and str(closed.asset).ends_with("_closed.png"),
+		"blink animates only the eye while preserving the expression before it")
+	var bend := Glue.profile(Rect2(-3, -4, 24, 9), 0, 4, 40)
+	var glued := Vector2(3, 2)
+	var tip := Vector2(18, 1)
+	expect(Glue.deform(glued, bend) == glued and not Glue.deform(tip, bend).is_equal_approx(tip),
+		"glue fixes the attachment band and bends the free tip")
+	var child := Character.part("tip_test", "Tip", "tail", [18, 1], [0, 0], 1)
+	var with_child := model.duplicate(true)
+	with_child.parts.append(child)
+	var attachment := Character.transforms(with_child, {}, 0, {}, 0, [], {}, {"tail": bend})
+	expect(Vector2(attachment.tip_test.origin).is_equal_approx(attachment.tail * Glue.deform(tip, bend)),
+		"child attached to a soft parent follows its curved attachment point")
+	var physics := SecondaryMotion.new()
+	var jump := Character.find_action(model, "jump")
+	var peaks := {"tail": 0.0, "scarf_tail": 0.0}
+	var landing := {"tail": 0.0, "scarf_tail": 0.0}
+	for i in 84:
+		var sample := minf(15.0, float(i) * 16.0 / 60.0)
+		physics.advance(model, 1.0 / 60.0, Vector2.ZERO, 0.0, 1.0, Character.transforms(model, jump, sample))
+		for id in peaks:
+			var angle := absf(float(physics.angles.get(id, 0)))
+			peaks[id] = maxf(peaks[id], angle)
+			if sample >= 10: landing[id] = maxf(landing[id], angle)
+	expect(peaks.tail > 12 and peaks.scarf_tail > 12 and landing.tail > 8 and landing.scarf_tail > 8,
+		"scarf ribbon and tail react to jump and landing acceleration")
+	expect(not physics.angles.has("scarf") and not physics.angles.has("eye_l"), "fixed layers do not accumulate spring motion")
+
+func check_effect_parameters(model: Dictionary) -> void:
+	var pose := Character.transforms(model, {}, 0)
+	var point := {"preset": "dust", "part": "head", "offset": [42, -23], "placement": "fixed",
+		"pattern": "burst", "density": 9, "spread": 1.4, "color": "16a7cf"}
+	expect(Effects.origin(point, pose, true) == Vector2(42, -23), "fixed FX coordinates ignore the anchor and mirroring")
+	var anchored := point.duplicate()
+	anchored.placement = "anchor"
+	expect(Effects.origin(anchored, pose, false) == pose.head.origin + Vector2(42, -23), "anchor offsets follow the selected part")
+	var early: Array[Dictionary] = []
+	var late: Array[Dictionary] = []
+	Effects.sample_cue(early, point, 0.0, pose, false)
+	Effects.sample_cue(late, point, 0.13, pose, false)
+	var center := Vector2(42, -23)
+	var short_radius := 0.0
+	var long_radius := 0.0
+	for cell in early: short_radius = maxf(short_radius, center.distance_to(cell.box.position))
+	for cell in late: long_radius = maxf(long_radius, center.distance_to(cell.box.position))
+	expect(early.size() == 9 and late.size() == 9 and long_radius > short_radius + 5, "density fixes count and burst expands over time")
+	point.spread = 0
+	var focused: Array[Dictionary] = []
+	Effects.sample_cue(focused, point, 0.13, pose, false)
+	expect(focused.all(func(p: Dictionary) -> bool: return p.box.position == center), "zero spread puts every particle on the specified point")
+	var defaults := DesktopStates.effects(model)
+	expect(defaults[0].key == "5" and Effects.origin(defaults[0], pose, false).x > pose.head.origin.x + 25
+		and defaults[0].color == "3be2ed", "default flash starts beside the face with its contrast color")
+	var customized := model.duplicate(true)
+	var shortcut := point.duplicate()
+	shortcut.key = "F6"
+	customized.modules[DesktopStates.FX_MODULE] = [shortcut]
+	var readback: Dictionary = DesktopStates.effects(customized)[0]
+	expect(readback.offset == [42, -23] and readback.pattern == "burst" and readback.density == 9
+		and readback.color == "16a7cf" and readback.placement == "fixed", "custom shortcut parameters survive runtime loading")
+
 func _run() -> void:
 	output = ProjectSettings.globalize_path("res://tests/output/run_%d" % Time.get_ticks_usec())
 	DirAccess.make_dir_recursive_absolute(output)
@@ -29,6 +116,69 @@ func _run() -> void:
 	expect(Character.validate(doc.model).is_empty(), "human template valid")
 	var oc := Templates.make("oc")
 	expect(Character.validate(oc.model).is_empty(), "three-head OC template validates")
+	check_glued_accessories(oc.model)
+	check_effect_parameters(oc.model)
+	var jump := Character.find_action(oc.model, "jump")
+	var rest := Character.transforms(oc.model, {}, 0)
+	var crouch := Character.transforms(oc.model, jump, 2)
+	expect(Vector2(rest.foot_l.origin).distance_to(crouch.foot_l.origin) < 0.05, "jump anticipation pins the support foot")
+	expect(is_equal_approx(Vector2(rest.shin_l.origin).distance_to(rest.leg_l.origin),
+		Vector2(crouch.shin_l.origin).distance_to(crouch.leg_l.origin)), "foot solver preserves the upper leg length")
+	expect(is_equal_approx(Vector2(rest.foot_l.origin).distance_to(rest.shin_l.origin),
+		Vector2(crouch.foot_l.origin).distance_to(crouch.shin_l.origin)), "foot solver preserves the lower leg length")
+	for id in ["jump", "jump_happy", "jump_angry"]:
+		var clip := Character.find_action(oc.model, id)
+		var continuous := true
+		for boundary in [0.0, 3.0, 10.0, 15.0]:
+			var before := Character.transforms(oc.model, clip, maxf(0.0, boundary - 0.01))
+			var after := Character.transforms(oc.model, clip, boundary + 0.01)
+			for joint in ["shin_l", "shin_r", "foot_l", "foot_r"]:
+				continuous = continuous and before[joint].origin.distance_to(after[joint].origin) < 0.5
+		expect(continuous, "%s blends smoothly across foot contact boundaries" % id)
+	var coarse: Vector2 = Character.vec(Character.pose(jump, "body", 2).position)
+	var smooth: Vector2 = Character.vec(Character.pose(jump, "body", 1).position)
+	expect(smooth.y > 0 and smooth.y < coarse.y, "smooth clip samples between authored frames")
+	var plain := jump.duplicate(true)
+	plain.erase("interpolation")
+	expect(Character.vec(Character.pose(plain, "body", 1).position) == Vector2.ZERO, "legacy clip still holds the previous pose")
+	expect(Effects.sample(jump, 9.9, crouch, false).is_empty() and Effects.sample(jump, 10.4, crouch, false).size() == 14
+		and Effects.sample(jump, 15.0, crouch, false).is_empty(), "landing dust obeys its frame and duration")
+	var motion := SecondaryMotion.new()
+	motion.advance(oc.model, 0.05, Vector2.ZERO)
+	motion.advance(oc.model, 0.05, Vector2(0, -12))
+	expect(absf(motion.angles.tail) > 0 and absf(motion.angles.tail) <= 38.0, "accessory spring responds within configured limits")
+	motion.reset()
+	expect(motion.angles.is_empty(), "accessory spring resets after seeking")
+	motion.advance(oc.model, 0.12, Vector2(20, 0), 240)
+	expect(motion.drag_angle > 2.0 and motion.drag_angle <= 14.0, "horizontal drag produces a bounded lean")
+	for _step in 25: motion.advance(oc.model, 0.06, Vector2(20, 0))
+	expect(absf(motion.drag_angle) < 0.05, "drag lean settles toward neutral after release")
+	var icon := Image.create_empty(576, 288, false, Image.FORMAT_RGBA8)
+	icon.fill(Color("936fa1"))
+	for format in ["png", "jpg", "webp"]:
+		var path := output.path_join("wide-icon." + format)
+		match format:
+			"png": icon.save_png(path)
+			"jpg": icon.save_jpg(path)
+			"webp": icon.save_webp(path)
+		var imported := IconImport.read(path)
+		expect(imported.error.is_empty() and imported.image.get_size() == Vector2i(32, 32)
+			and imported.image.get_used_rect() == Rect2i(0, 8, 32, 16), "wide %s icon scales and preserves transparent margins" % format)
+	var transparent := Image.create_empty(32, 32, false, Image.FORMAT_RGBA8)
+	var invalid := output.path_join("transparent-icon.png")
+	transparent.save_png(invalid)
+	expect(IconImport.read(invalid).error.contains("透明"), "fully transparent icons show an error")
+	var damaged := FileAccess.open(output.path_join("invalid-icon.png"), FileAccess.WRITE)
+	damaged.store_string("invalid data")
+	damaged.close()
+	expect(not IconImport.read(output.path_join("invalid-icon.png")).error.is_empty(), "invalid icon file is rejected")
+	var image_header := icon.save_png_to_buffer()
+	image_header[17] = 0xff
+	damaged = FileAccess.open(output.path_join("oversized-icon.png"), FileAccess.WRITE)
+	damaged.store_buffer(image_header)
+	damaged.close()
+	expect(IconImport.read(output.path_join("oversized-icon.png")).error.contains("8192"),
+		"oversized PNG dimensions are rejected before decoding")
 	expect(Character.find_part(oc.model, "hand_l").parent == "forearm_l"
 		and Character.find_part(oc.model, "foot_r").parent == "shin_r", "OC wrists and ankles inherit separate lower limbs")
 	var accessories_ready := true

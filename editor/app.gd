@@ -66,6 +66,7 @@ var confirm
 var pending_action: Callable
 var file_purpose := ""
 var export_kind := ""
+var export_icon: Image
 var building := false
 var recent_paths: Array[String] = []
 
@@ -341,14 +342,14 @@ func set_mode(value: int) -> void:
 	update_canvas()
 	rebuild_inspector()
 
-func update_canvas() -> void:
+func update_canvas(preserve_motion: bool = false) -> void:
 	if stage.view == null: return
 	stage.visible = mode in [0, 3]
 	pixel.visible = mode == 1
 	game_container.visible = mode == 2
 	for i in 4: mode_buttons[i].button_pressed = mode == i
 	stage.selected = selected
-	stage.update_view(doc.model, doc.textures, action_id, frame)
+	stage.update_view(doc.model, doc.textures, action_id, frame, preserve_motion)
 	var p := Character.find_part(doc.model, selected)
 	if not p.is_empty():
 		var asset := current_asset(p)
@@ -405,7 +406,11 @@ func _process(delta: float) -> void:
 			else: next %= int(clip.frames)
 			if next != frame:
 				frame = next
-				update_canvas()
+				update_canvas(playing)
+			if playing and stage.visible:
+				stage.view.frame = fposmod(clock * float(clip.fps), float(clip.frames))
+				stage.view.refresh_motion(delta, Vector2.ZERO)
+				stage.queue_redraw()
 	if game_world != null:
 		game_world.enabled = mode == 2 and game_container.has_focus() and not is_instance_valid(bindings_dialog)
 
@@ -627,7 +632,10 @@ func delete_part() -> void:
 		for child in doc.model.parts:
 			if child.parent == selected: Character.reparent(doc.model, child.id, p.parent)
 		doc.model.parts.erase(p)
-		for clip in doc.model.actions: clip.tracks.erase(selected))
+		for clip in doc.model.actions:
+			clip.tracks.erase(selected)
+			for cue in clip.get("effects", []):
+				if cue.get("part", "") == selected: cue.part = "")
 	refresh_all()
 
 func add_joint() -> void:
@@ -889,16 +897,28 @@ func show_export() -> void:
 	for target in ["Godot", "桌宠", "工程"]:
 		outline_button(col, {"Godot": "Godot 角色包", "桌宠": "Windows 桌宠包", "工程": "可编辑工程副本"}[target], func() -> void:
 			dialog.hide()
-			export_kind = target
-			file_purpose = "export"
-			file_dialog.file_mode = FileDialog.FILE_MODE_OPEN_DIR
-			file_dialog.filters = PackedStringArray()
-			file_dialog.title = "选择导出父目录"
-			file_dialog.popup_centered(), "export")
+			dialog.queue_free()
+			if target == "桌宠":
+				var designer := preload("res://editor/desktop_icon_dialog.gd").new()
+				designer.theme = theme
+				designer.export_selected.connect(func(icon: Image) -> void: choose_export_directory(target, icon))
+				add_child(designer)
+				designer.popup_centered()
+			else:
+				choose_export_directory(target), "export")
 	add_child(dialog)
 	dialog.popup_centered(Vector2i(350, 180))
 	dialog.confirmed.connect(dialog.queue_free)
 	dialog.canceled.connect(dialog.queue_free)
+
+func choose_export_directory(target: String, icon: Image = null) -> void:
+	export_kind = target
+	export_icon = icon
+	file_purpose = "export"
+	file_dialog.file_mode = FileDialog.FILE_MODE_OPEN_DIR
+	file_dialog.filters = PackedStringArray()
+	file_dialog.title = "选择导出父目录"
+	file_dialog.popup_centered()
 
 func directory_selected(directory: String) -> void:
 	if file_purpose == "save_as":
@@ -911,7 +931,8 @@ func directory_selected(directory: String) -> void:
 		notify("已另存为  ·  " + directory)
 		return
 	if file_purpose != "export": return
-	var result: Dictionary = Exporter.export_package(doc, directory, export_kind)
+	var result: Dictionary = Exporter.export_package(doc, directory, export_kind, export_icon)
+	export_icon = null
 	if not result.error.is_empty(): notify(result.error, true)
 	else: notify("导出完成  ·  " + result.path)
 
@@ -926,6 +947,38 @@ func show_desktop_states() -> void:
 			notify("桌宠状态已设置，重新启动试演后生效"))
 	add_child(dialog)
 	dialog.popup_centered(Vector2i(650, 420))
+
+func show_desktop_effects() -> void:
+	var dialog := preload("res://editor/desktop_effects_dialog.gd").new()
+	dialog.theme = theme
+	dialog.setup(doc.model, doc.textures)
+	dialog.applied.connect(func(items: Array) -> void:
+		edit("修改桌宠特效快捷键", func() -> void: doc.model.modules[DesktopStates.FX_MODULE] = items)
+		if desktop_pid > 0 and OS.is_process_running(desktop_pid):
+			notify("桌宠特效快捷键已设置，重新启动试演后生效"))
+	add_child(dialog)
+	dialog.popup_centered(Vector2i(770, 415))
+
+func show_effect_editor(clip: Dictionary, cue: Dictionary) -> void:
+	if playing:
+		playing = false
+		update_canvas()
+	var dialog := ConfirmationDialog.new()
+	dialog.title = "编辑动作特效"
+	dialog.theme = theme
+	dialog.ok_button_text = "应用"
+	dialog.cancel_button_text = "取消"
+	var draft := cue.duplicate(true)
+	var controls := preload("res://editor/effect_controls.gd").new()
+	controls.setup(doc.model, doc.textures, draft, clip.id, float(cue.frame))
+	dialog.add_child(controls)
+	dialog.confirmed.connect(func() -> void:
+		edit("修改动作特效", func() -> void: cue.merge(draft, true))
+		rebuild_inspector.call_deferred()
+		dialog.queue_free())
+	dialog.canceled.connect(dialog.queue_free)
+	add_child(dialog)
+	dialog.popup_centered(Vector2i(585, 350))
 
 func launch_desktop() -> void:
 	if desktop_pid > 0 and OS.is_process_running(desktop_pid):

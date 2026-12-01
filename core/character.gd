@@ -1,5 +1,7 @@
 extends RefCounted
 
+const Glue = preload("res://core/accessory_glue.gd")
+
 const FORMAT_VERSION := 1
 const API_VERSION := 1
 
@@ -60,13 +62,36 @@ static func find_action(model: Dictionary, id: String) -> Dictionary:
 static func vec(a: Array) -> Vector2:
 	return Vector2(float(a[0]), float(a[1]))
 
-static func pose(clip: Dictionary, id: String, frame: int) -> Dictionary:
+static func pose(clip: Dictionary, id: String, frame: float) -> Dictionary:
 	var result := {"position": [0, 0], "rotation": 0.0}
 	var best := -1
+	var next := {}
+	var first := {}
 	for key in clip.get("tracks", {}).get(id, []):
 		if int(key.frame) <= frame and int(key.frame) > best:
 			best = int(key.frame)
 			result = key.duplicate(true)
+		elif int(key.frame) > frame and (next.is_empty() or int(key.frame) < int(next.frame)):
+			next = key
+		if int(key.frame) == 0: first = key
+	var interpolation := str(clip.get("interpolation", "step"))
+	if best < 0 or interpolation == "step" or is_equal_approx(frame, float(best)):
+		return result
+	var end_frame := float(next.get("frame", 0))
+	if next.is_empty() and clip.get("loop", false) and not first.is_empty():
+		next = first
+		end_frame = float(clip.frames)
+	if next.is_empty(): return result
+	var weight := clampf((frame - best) / (end_frame - best), 0.0, 1.0)
+	if interpolation == "smooth": weight = smoothstep(0.0, 1.0, weight)
+	if result.has("position") or next.has("position"):
+		var start := vec(result.get("position", [0, 0]))
+		var end := vec(next.get("position", [0, 0]))
+		var point := start.lerp(end, weight)
+		result.position = [point.x, point.y]
+	if result.has("rotation") or next.has("rotation"):
+		result.rotation = rad_to_deg(lerp_angle(deg_to_rad(float(result.get("rotation", 0))),
+			deg_to_rad(float(next.get("rotation", 0))), weight))
 	return result
 
 static func set_key(clip: Dictionary, id: String, frame: int, value: Dictionary) -> void:
@@ -81,19 +106,19 @@ static func set_key(clip: Dictionary, id: String, frame: int, value: Dictionary)
 	keys.append(key)
 	keys.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a.frame) < int(b.frame))
 
-static func layered_pose(clip: Dictionary, id: String, frame: int, overlay: Dictionary = {}, overlay_frame: int = 0, layers: Array = []) -> Dictionary:
+static func layered_pose(clip: Dictionary, id: String, frame: float, overlay: Dictionary = {}, overlay_frame: float = 0.0, layers: Array = []) -> Dictionary:
 	var result := pose(clip, id, frame)
 	if not overlay.get("tracks", {}).get(id, []).is_empty(): result = pose(overlay, id, overlay_frame)
 	for layer in layers:
 		if layer.clip.get("tracks", {}).get(id, []).is_empty(): continue
-		var sampled := pose(layer.clip, id, int(layer.frame))
-		if layer.get("merge_pose", false):
+		var sampled := pose(layer.clip, id, float(layer.frame))
+		if layer.get("merge_pose", false) or layer.clip.get("merge_pose", false):
 			if sampled.has("frame"): result.merge(sampled, true)
 		else:
 			result = sampled
 	return result
 
-static func transforms(model: Dictionary, clip: Dictionary, frame: int, overlay: Dictionary = {}, overlay_frame: int = 0, layers: Array = []) -> Dictionary:
+static func transforms(model: Dictionary, clip: Dictionary, frame: float, overlay: Dictionary = {}, overlay_frame: float = 0.0, layers: Array = [], offsets: Dictionary = {}, bends: Dictionary = {}) -> Dictionary:
 	var result := {}
 	var pending: Array = model.get("parts", []).duplicate()
 	for _pass in range(pending.size() + 1):
@@ -102,10 +127,96 @@ static func transforms(model: Dictionary, clip: Dictionary, frame: int, overlay:
 			if not str(p.parent).is_empty() and not result.has(p.parent):
 				continue
 			var sampled := layered_pose(clip, p.id, frame, overlay, overlay_frame, layers)
-			var local := Transform2D(deg_to_rad(float(p.rotation) + float(sampled.get("rotation", 0))), vec(p.position) + vec(sampled.get("position", [0, 0])))
+			var angle := float(sampled.get("rotation", 0))
+			if not p.get("physics_pinned", false):
+				angle += float(offsets.get(p.id, 0))
+			var travel := vec(p.position) + vec(sampled.get("position", [0, 0]))
+			if p.get("lock_bone_length", false) and not str(p.parent).is_empty():
+				var rest := vec(p.position)
+				travel = travel.normalized() * rest.length() if not travel.is_zero_approx() else rest
+			var limits = p.get("rotation_limit", [])
+			if limits is Array and limits.size() == 2:
+				angle = clampf(wrapf(angle, -180.0, 180.0), float(limits[0]), float(limits[1]))
+			var radians := deg_to_rad(float(p.rotation) + angle)
+			if bends.has(p.parent):
+				var bend: Dictionary = bends[p.parent]
+				radians += Glue.tangent(travel, bend)
+				travel = Glue.deform(travel, bend)
+			var local := Transform2D(radians, travel)
 			result[p.id] = result.get(p.parent, Transform2D.IDENTITY) * local
 			pending.remove_at(i)
+	var weight := contact_weight(clip.get("foot_contact", []), frame)
+	if weight > 0.0:
+		var roles := {}
+		for part in model.get("parts", []):
+			roles[str(part.get("role", part.id))] = part.id
+		var rest := transforms(model, {}, 0)
+		for side in ["l", "r"]:
+			var ids := [str(roles.get("leg_" + side, "")), str(roles.get("shin_" + side, "")), str(roles.get("foot_" + side, ""))]
+			plant_foot(model, result, rest, ids, weight, -1.0 if side == "l" else 1.0)
 	return result
+
+static func visible_with_parent(model: Dictionary, part_data: Dictionary, clip: Dictionary, frame: float,
+		overlay: Dictionary = {}, overlay_frame: float = 0.0, layers: Array = []) -> bool:
+	var current := part_data
+	for _i in model.get("parts", []).size():
+		if not current.visible or not layered_pose(clip, current.id, frame, overlay, overlay_frame, layers).get("visible", true):
+			return false
+		if not current.get("inherit_visibility", false) or str(current.parent).is_empty(): return true
+		current = find_part(model, current.parent)
+		if current.is_empty(): return false
+	return false
+
+static func contact_weight(ranges: Variant, frame: float) -> float:
+	if not ranges is Array: return 0.0
+	for span in ranges:
+		if not valid_vector(span) or frame < float(span[0]) or frame > float(span[1]): continue
+		return minf(smoothstep(float(span[0]), float(span[0]) + 0.6, frame),
+			1.0 - smoothstep(float(span[1]) - 0.6, float(span[1]), frame))
+	return 0.0
+
+static func plant_foot(model: Dictionary, result: Dictionary, rest: Dictionary, ids: Array, weight: float, side: float) -> void:
+	var thigh: String = ids[0]
+	var shin: String = ids[1]
+	var foot: String = ids[2]
+	if not result.has(thigh) or not result.has(shin) or not result.has(foot): return
+	if find_part(model, shin).parent != thigh or find_part(model, foot).parent != shin: return
+	var hip: Vector2 = result[thigh].origin
+	var knee: Vector2 = result[shin].origin
+	var ankle: Vector2 = result[foot].origin
+	var upper := hip.distance_to(knee)
+	var lower := knee.distance_to(ankle)
+	if upper < 0.01 or lower < 0.01: return
+	var aim: Vector2 = ankle.lerp(rest[foot].origin, weight) - hip
+	var direction := aim.normalized() if not aim.is_zero_approx() else Vector2.DOWN
+	var distance := clampf(aim.length(), absf(upper - lower) + 0.001, upper + lower - 0.001)
+	var along := (upper * upper - lower * lower + distance * distance) / (2.0 * distance)
+	var bend := sqrt(maxf(0.0, upper * upper - along * along))
+	var perpendicular := Vector2(direction.y, -direction.x)
+	var adjusted_knee := hip + direction * along + perpendicular * side * bend
+	var goal := hip + direction * distance
+	var foot_angle: float = result[foot].get_rotation()
+	var thigh_turn := (knee - hip).angle_to(adjusted_knee - hip)
+	var shin_turn := (ankle - knee).angle_to(goal - adjusted_knee)
+	# Blend the joint rotations themselves so a different knee bend cannot snap on contact.
+	rotate_branch(model, result, thigh, thigh_turn * weight)
+	rotate_branch(model, result, shin, wrapf(shin_turn - thigh_turn, -PI, PI) * weight)
+	var upright: float = lerp_angle(foot_angle, rest[foot].get_rotation(), weight)
+	rotate_branch(model, result, foot, wrapf(upright - result[foot].get_rotation(), -PI, PI))
+
+static func rotate_branch(model: Dictionary, result: Dictionary, id: String, angle: float) -> void:
+	var pivot: Vector2 = result[id].origin
+	var delta := Transform2D(angle, pivot - pivot.rotated(angle))
+	var affected := {id: true}
+	result[id] = delta * result[id]
+	for _pass in model.parts.size():
+		var changed := false
+		for part in model.parts:
+			if affected.has(part.parent) and not affected.has(part.id) and result.has(part.id):
+				result[part.id] = delta * result[part.id]
+				affected[part.id] = true
+				changed = true
+		if not changed: break
 
 static func validate(model: Dictionary) -> PackedStringArray:
 	var errors := PackedStringArray()
@@ -152,6 +263,18 @@ static func validate(model: Dictionary) -> PackedStringArray:
 			errors.append("部件骨骼角色无效：%s" % p.id)
 		if p.has("role") and p.role is String and not p.role.is_empty() and not safe_id(str(p.role)):
 			errors.append("部件骨骼角色只能使用字母、数字、下划线与连字符：%s" % p.id)
+		if not p.get("lock_bone_length", false) is bool: errors.append("骨长约束无效")
+		if not p.get("physics_pinned", false) is bool or not p.get("inherit_visibility", false) is bool:
+			errors.append("部件贴合或显隐绑定无效")
+		var limits = p.get("rotation_limit", [])
+		if not limits is Array or (not limits.is_empty() and (not valid_vector(limits) or limits[0] > limits[1])):
+			errors.append("关节角度范围无效")
+		var spring = p.get("spring", {})
+		if not spring is Dictionary or not spring.get("enabled", false) is bool or not spring.get("bend", false) is bool:
+			errors.append("摆动设置无效")
+		else:
+			for key in ["limit", "stiffness", "damping", "weight", "axis_angle", "pin"]:
+				if spring.has(key) and not numeric(spring[key]): errors.append("摆动参数无效")
 		ids[p.id] = true
 		for field in ["position", "pivot"]:
 			if not valid_vector(p[field]):
@@ -182,7 +305,39 @@ static func validate(model: Dictionary) -> PackedStringArray:
 		action_ids[clip.id] = true
 		if clip.has("priority") and (not numeric(clip.priority) or float(clip.priority) < -100 or float(clip.priority) > 100): errors.append("动作优先级无效")
 		if clip.get("conflict", "replace") not in ["replace", "reject"]: errors.append("动作冲突规则无效")
+		if clip.get("interpolation", "step") not in ["step", "linear", "smooth"]: errors.append("关键帧插值方式无效")
 		if not clip.get("lock_movement", false) is bool: errors.append("动作移动锁定无效")
+		if not clip.get("merge_pose", false) is bool: errors.append("动作叠加属性无效")
+		var effects = clip.get("effects", [])
+		if not effects is Array or effects.size() > 64:
+			errors.append("动作特效无效")
+		else:
+			for cue in effects:
+				if not cue is Dictionary or not cue.has_all(["frame", "preset"]) or not numeric(cue.frame):
+					errors.append("特效字段无效")
+					continue
+				if cue.frame < 0 or cue.frame >= clip.frames or not cue.preset is String:
+					errors.append("特效帧或类型无效")
+				if cue.has("part") and (not cue.part is String or (not cue.part.is_empty() and not ids.has(cue.part))):
+					errors.append("特效挂点无效")
+				if cue.has("size") and (not numeric(cue.size) or cue.size < 0.5 or cue.size > 3):
+					errors.append("特效大小无效")
+				var offset = cue.get("offset", [0, 0])
+				if not valid_vector(offset) or absf(offset[0]) > 256 or absf(offset[1]) > 256:
+					errors.append("特效偏移无效")
+				var spread = cue.get("spread", 1)
+				var density = cue.get("density", 1)
+				if not numeric(spread) or spread < 0 or spread > 3 or not numeric(density) or density < 1 or density > 24:
+					errors.append("特效扩散或密度无效")
+				if cue.get("placement", "anchor") not in ["anchor", "fixed"] or cue.get("pattern", "preset") not in ["preset", "burst", "point"]:
+					errors.append("特效位置模式或形态无效")
+		var contacts = clip.get("foot_contact", [])
+		if not contacts is Array or contacts.size() > clip.frames:
+			errors.append("脚部接触帧无效")
+		else:
+			for span in contacts:
+				if not valid_vector(span) or span[0] < 0 or span[1] >= clip.frames or span[0] >= span[1]:
+					errors.append("脚部接触范围无效")
 		if not clip.tracks is Dictionary:
 			errors.append("动作轨道必须为对象")
 			continue

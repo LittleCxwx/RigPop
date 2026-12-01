@@ -28,6 +28,7 @@ func _ready() -> void:
 	clip_contents = true
 	mouse_default_cursor_shape = Control.CURSOR_CROSS
 	ghost = View.new()
+	ghost.show_effects = false
 	ghost.modulate = Color(0.95, 0.93, 0.9, 0.22)
 	add_child(ghost)
 	view = View.new()
@@ -36,14 +37,14 @@ func _ready() -> void:
 
 func _resize_view() -> void:
 	if view != null and not view.model.is_empty():
-		update_view(view.model, view.textures, view.action_id, view.frame)
+		update_view(view.model, view.textures, view.action_id, int(view.frame))
 	else:
 		queue_redraw()
 
 func origin() -> Vector2:
 	return (size * 0.5 - bounds.get_center() * zoom).round() + pan
 
-func update_view(model: Dictionary, textures: Dictionary, action: String, frame: int) -> void:
+func update_view(model: Dictionary, textures: Dictionary, action: String, frame: int, preserve_motion: bool = false) -> void:
 	var transforms := Character.transforms(model, {}, 0)
 	var clip := Character.find_action(model, action)
 	var first := true
@@ -68,6 +69,8 @@ func update_view(model: Dictionary, textures: Dictionary, action: String, frame:
 	view.textures = textures
 	view.action_id = action
 	view.frame = frame
+	if not preserve_motion: view.secondary.reset()
+	view.refresh_effects()
 	view.position = origin()
 	view.scale = Vector2(zoom, zoom)
 	view.queue_redraw()
@@ -101,12 +104,13 @@ func _draw() -> void:
 
 	view.position = o
 	ghost.position = o
-	var transforms := Character.transforms(view.model, Character.find_action(view.model, view.action_id), view.frame)
+	var transforms: Dictionary = view.pose_transforms()
+	var clip := Character.find_action(view.model, view.action_id)
 
 	for p in view.model.get("parts", []):
-		var pose := Character.pose(Character.find_action(view.model, view.action_id), p.id, view.frame)
+		var pose := Character.pose(clip, p.id, view.frame)
 		var asset := str(pose.get("asset", p.asset))
-		if not p.visible or not pose.get("visible", true) or not transforms.has(p.id):
+		if not transforms.has(p.id) or not Character.visible_with_parent(view.model, p, clip, view.frame):
 			continue
 		var t: Transform2D = transforms[p.id]
 		var pos: Vector2 = o + t.origin * zoom
@@ -133,6 +137,13 @@ func _draw() -> void:
 
 			draw_line(pos - Vector2(5, 0), pos + Vector2(5, 0), ThemeKit.SIGNAL, 1.0)
 			draw_line(pos - Vector2(0, 5), pos + Vector2(0, 5), ThemeKit.SIGNAL, 1.0)
+			var spring: Dictionary = p.get("spring", {})
+			if bones and spring.get("enabled", false) and spring.get("bend", false) and not p.get("physics_pinned", false):
+				var axis := Vector2.RIGHT.rotated(deg_to_rad(float(spring.get("axis_angle", 90))) + t.get_rotation())
+				var edge := pos + axis * float(spring.get("pin", 0)) * zoom
+				draw_line(pos, edge + axis * 8, ThemeKit.SIGNAL, 1.0, true)
+				var cross := axis.orthogonal() * 7
+				draw_line(edge - cross, edge + cross, ThemeKit.SIGNAL, 1.0, true)
 
 func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
@@ -168,13 +179,14 @@ func _gui_input(event: InputEvent) -> void:
 				last_offset = offset
 
 func hit_test(pos: Vector2) -> String:
-	var transforms := Character.transforms(view.model, Character.find_action(view.model, view.action_id), view.frame)
+	var transforms: Dictionary = view.pose_transforms()
+	var clip := Character.find_action(view.model, view.action_id)
 	var parts: Array = view.model.get("parts", []).duplicate()
 	if bones:
 		var nearest := ""
 		var distance := 8.0 / zoom
 		for p in parts:
-			if p.get("kind", "part") != "joint" or not p.visible or not transforms.has(p.id): continue
+			if p.get("kind", "part") != "joint" or not transforms.has(p.id) or not Character.visible_with_parent(view.model, p, clip, view.frame): continue
 			var delta: float = pos.distance_to(transforms[p.id].origin)
 			if delta <= distance:
 				nearest = p.id
@@ -182,9 +194,9 @@ func hit_test(pos: Vector2) -> String:
 		if not nearest.is_empty(): return nearest
 	parts.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a.z) > int(b.z))
 	for p in parts:
-		var pose := Character.pose(Character.find_action(view.model, view.action_id), p.id, view.frame)
+		var pose := Character.pose(clip, p.id, view.frame)
 		var asset := str(pose.get("asset", p.asset))
-		if not p.visible or not pose.get("visible", true) or not transforms.has(p.id) or not view.textures.has(asset):
+		if not transforms.has(p.id) or not view.textures.has(asset) or not Character.visible_with_parent(view.model, p, clip, view.frame):
 			continue
 		var local: Vector2 = transforms[p.id].affine_inverse() * pos + Character.vec(p.pivot)
 		var img: Image = view.textures[asset].get_image()

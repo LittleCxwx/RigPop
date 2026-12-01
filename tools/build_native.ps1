@@ -14,5 +14,5 @@ try {
 } finally { Pop-Location }
 $destination = Join-Path $projectRoot "platform/windows/bin"
 New-Item -ItemType Directory -Path $destination -Force | Out-Null
-& $zig c++ -target x86_64-windows-gnu -shared -O2 -s -fno-exceptions -fno-rtti -I $buildRoot (Join-Path $projectRoot "platform/windows/rigpop_windows.cpp") -o (Join-Path $destination "rigpop_windows.dll") -luser32 -lcomctl32
+& $zig c++ -target x86_64-windows-gnu -shared -O2 -s -fno-exceptions -fno-rtti -I $buildRoot (Join-Path $projectRoot "platform/windows/rigpop_windows.cpp") -o (Join-Path $destination "rigpop_windows.dll") -luser32 -lcomctl32 -lgdi32
 if ($LASTEXITCODE -ne 0) { throw "Native Windows integration build failed." }

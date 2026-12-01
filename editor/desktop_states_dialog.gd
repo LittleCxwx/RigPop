@@ -218,7 +218,7 @@ func save() -> void:
 			error.text = "请填写每个状态的名称。"
 			return
 		variants_cleanup(state)
-	error.text = DesktopStates.key_error(states, model.bindings)
+	error.text = DesktopStates.key_error(states + DesktopStates.effects(model), model.bindings)
 	if not error.text.is_empty(): return
 	applied.emit(states.duplicate(true))
 	hide()

@@ -41,6 +41,7 @@ func configure(data: Dictionary, art: Dictionary) -> void:
 	forced_id = ""
 	clear_input()
 	if view != null:
+		view.secondary.reset()
 		view.model = model
 		view.textures = textures
 		view.scale = Vector2.ONE * float(model.get("game", {}).get("visual_scale", 2.0))
@@ -98,8 +99,8 @@ func _physics_process(delta: float) -> void:
 	if clip.is_empty() and not model.actions.is_empty():
 		clip = model.actions[0]
 		view.action_id = clip.id
-	view.frame = int(clock * float(clip.get("fps", 8))) % maxi(1, int(clip.get("frames", 8)))
-	view.queue_redraw()
+	view.frame = View.sample_frame(clip, clock, forced_id.is_empty())
+	view.refresh_motion(delta, global_position / maxf(0.01, view.scale.x))
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_FOCUS_OUT: clear_input()
