@@ -12,6 +12,12 @@ var saved_fingerprint := ""
 static func safe_source(path: String) -> bool:
 	return path.get_base_dir() == "sources" and path.get_extension() == "psd" and Character.safe_id(path.get_file().get_basename())
 
+static func psd_records(model_data: Dictionary) -> Array:
+	var settings = model_data.get("modules", {}).get("import.psd", {})
+	if not settings is Dictionary: return []
+	var records = settings.get("imports", [])
+	return [settings] + records if records is Array else [settings]
+
 func snapshot() -> Dictionary:
 	var art := {}
 	for key in images:
@@ -67,8 +73,9 @@ func save_to(directory: String, include_sources: bool = true) -> String:
 			if source == null: return "无法保存 PSD 源文件"
 			source.store_buffer(sources[relative])
 			source.close()
-	elif disk_model.get("modules", {}).has("import.psd"):
-		disk_model.modules["import.psd"].erase("source_file")
+	else:
+		for record in psd_records(disk_model):
+			if record is Dictionary: record.erase("source_file")
 	var mapping := {}
 	var required := {}
 	for p in model.parts: required[p.asset] = true
@@ -144,8 +151,10 @@ func open_file(file_path: String) -> String:
 		img.convert(Image.FORMAT_RGBA8)
 		next_images[relative] = img
 	var next_sources := {}
-	var source_key := str(parser.data.get("modules", {}).get("import.psd", {}).get("source_file", ""))
-	if not source_key.is_empty():
+	for record in psd_records(parser.data):
+		if not record is Dictionary: continue
+		var source_key := str(record.get("source_file", ""))
+		if source_key.is_empty() or next_sources.has(source_key): continue
 		if not safe_source(source_key): return "PSD 源文件路径无效"
 		var source_path := file_path.get_base_dir().path_join(source_key)
 		if not FileAccess.file_exists(source_path): return "PSD 源文件缺失：" + source_key

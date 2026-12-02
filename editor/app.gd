@@ -1,15 +1,20 @@
 extends Control
 
 const Character = preload("res://core/character.gd")
+const ArtMesh = preload("res://core/art_mesh.gd")
+const Bending = preload("res://core/accessory_glue.gd")
 const Store = preload("res://services/project_store.gd")
 const Templates = preload("res://services/templates.gd")
 const DesktopStates = preload("res://core/desktop_states.gd")
 const DesktopStatesDialog = preload("res://editor/desktop_states_dialog.gd")
+const DesktopProfiles = preload("res://core/desktop_profiles.gd")
+const DesktopProfilesDialog = preload("res://editor/desktop_profiles_dialog.gd")
 const Presets = preload("res://core/presets.gd")
 const Rig = preload("res://core/rig.gd")
 const PsdReader = preload("res://services/psd_reader.gd")
 const PsdMapper = preload("res://services/psd_mapper.gd")
 const PsdImportDialog = preload("res://editor/psd_import_dialog.gd")
+const PetProjectImport = preload("res://services/pet_project_import.gd")
 const PresetStore = preload("res://services/preset_store.gd")
 const History = preload("res://core/history.gd")
 const ThemeKit = preload("res://editor/theme.gd")
@@ -17,6 +22,7 @@ const Icons = preload("res://editor/icons.gd")
 const InspectorPanel = preload("res://editor/inspector_panel.gd")
 const WorkspaceLayout = preload("res://editor/workspace_layout.gd")
 const Exporter = preload("res://exporters/package_exporter.gd")
+const LIBRARY_TEMPLATES := {"oc": "火柴人 · 三头身底模", "typing_cat": "敲键猫 · 柚柚"}
 
 var doc: RefCounted
 var history := History.new()
@@ -30,8 +36,11 @@ var mode := 0
 var key_edit := false
 var pixel_frame_edit := true
 var before: Dictionary = {}
+var drag_remainders := {}
 var stored_dirty := true
 var data_root := ""
+var legacy_data_root := ""
+var active_template := "oc"
 var desktop_pid := -1
 var desktop_start_button: Button
 var desktop_stop_button: Button
@@ -43,6 +52,9 @@ var stage: Control
 var pixel: Control
 var timeline: Control
 var stage_stack: Control
+var canvas_tool_rail: Control
+var stage_tools: Control
+var pixel_tools: Control
 var game_container: SubViewportContainer
 var game_world: Node2D
 var game_viewport: SubViewport
@@ -67,6 +79,7 @@ var pending_action: Callable
 var file_purpose := ""
 var export_kind := ""
 var export_icon: Image
+var export_companions: Array = []
 var building := false
 var recent_paths: Array[String] = []
 
@@ -77,25 +90,30 @@ func _ready() -> void:
 	theme = ThemeKit.make()
 	inspector_panel = InspectorPanel.new(self)
 	get_tree().auto_accept_quit = false
-	data_root = (OS.get_executable_path().get_base_dir() if not OS.has_feature("editor") else ProjectSettings.globalize_path("res://")).path_join("portable_data")
+	var verify := "--verify-install" in OS.get_cmdline_user_args()
+	var app_dir := ProjectSettings.globalize_path("res://") if OS.has_feature("editor") else OS.get_executable_path().get_base_dir()
+	legacy_data_root = app_dir.path_join("portable_data")
+	data_root = legacy_data_root if verify else ProjectSettings.globalize_path("user://editor")
 	var data_error := DirAccess.make_dir_recursive_absolute(data_root)
-	doc = Templates.make("oc")
-	var recent_data = JSON.parse_string(FileAccess.get_file_as_string(data_root.path_join("recent.json"))) if FileAccess.file_exists(data_root.path_join("recent.json")) else null
-	if recent_data is Array:
-		for item in recent_data:
-			if item is String and FileAccess.file_exists(item) and recent_paths.size() < 12: recent_paths.append(item)
-	if not recent_paths.is_empty() and not "--verify-install" in OS.get_cmdline_user_args():
+	doc = Templates.make(active_template)
+	if not verify:
+		read_recent(data_root)
+		read_recent(legacy_data_root)
+	for path in recent_paths:
 		var last := Store.new()
-		if last.open_file(recent_paths[0]).is_empty(): doc = last
+		if last.open_file(path).is_empty():
+			doc = last
+			active_template = ""
+			break
 	# 启动时的内容就是基线：默认模板或刚打开的文件都还没有"改动"。
 	# 脏标记只由 fingerprint 与基线比较得出，所以撤销回原状会自动变回已保存。
 	doc.saved_fingerprint = doc.fingerprint()
 	build_ui()
 	refresh_all()
 	confirm.canceled.connect(refresh_library)
-	if "--verify-install" in OS.get_cmdline_user_args(): verify_install.call_deferred()
+	if verify: verify_install.call_deferred()
 	if data_error != OK:
-		notify("便携目录不可写，请使用另存为选择可写目录", true)
+		notify("本机存档目录不可写，请使用另存为选择可写目录", true)
 	resized.connect(responsive)
 	responsive()
 
@@ -285,16 +303,20 @@ func rebuild_tree() -> void:
 	building = true
 	tree.clear()
 	var root := tree.create_item()
-	var pending: Array = doc.model.parts.duplicate()
+	var pending := Character.draw_order(doc.model)
 	var items := {"": root}
 	for _pass in pending.size() + 1:
 		for i in range(pending.size() - 1, -1, -1):
 			var p: Dictionary = pending[i]
-			if not items.has(p.parent): continue
-			var item := tree.create_item(items[p.parent])
+			if tree.hierarchy and not items.has(p.parent): continue
+			var item := tree.create_item(items[p.parent] if tree.hierarchy else root)
 			item.set_text(0, p.name)
+			if not tree.hierarchy and not str(p.parent).is_empty():
+				item.set_tooltip_text(0, "绑定到「%s」" % Character.find_part(doc.model, p.parent).get("name", p.parent))
 			if p.get("kind", "part") == "joint": item.set_icon(0, Icons.get_icon("bone", 14))
 			item.set_metadata(0, p.id)
+			if p.id != selected and stage != null and stage.selected_ids.has(p.id):
+				item.set_custom_bg_color(0, ThemeKit.SELECT)
 			item.set_custom_color(0, ThemeKit.INK if p.visible else ThemeKit.MUTED)
 			item.add_button(0, Icons.get_icon("eye", 14, ThemeKit.INK_2 if p.visible else ThemeKit.MUTED),
 				0, false, "隐藏部件" if p.visible else "显示部件")
@@ -304,30 +326,80 @@ func rebuild_tree() -> void:
 	building = old
 	tree.ensure_cursor_is_visible.call_deferred()
 
+func move_layer(source: String, target: String, above: bool) -> void:
+	var part := Character.find_part(doc.model, source)
+	var other := Character.find_part(doc.model, target)
+	if part.is_empty() or other.is_empty() or source == target: return
+	edit("调整图层顺序", func() -> void: place_layer(part, other, above))
+	select_part(source)
+
+func place_layer(part: Dictionary, relative: Dictionary, above: bool = true) -> void:
+	var order := Character.draw_order(doc.model)
+	order.erase(part)
+	var index := order.find(relative)
+	order.insert(order.size() if index < 0 else index + int(above), part)
+	for i in order.size(): order[i].z = i
+
 func refresh_library() -> void:
 	library_picker.clear()
-	library_picker.add_item(doc.model.name)
-	library_picker.set_item_metadata(0, "")
-	var listed := {doc.path: true}
-	for path in recent_paths:
-		if listed.has(path.get_base_dir()): continue
-		var metadata = JSON.parse_string(FileAccess.get_file_as_string(path))
-		if metadata is Dictionary:
-			library_picker.add_item(str(metadata.get("name", path.get_base_dir().get_file())))
-			library_picker.set_item_metadata(library_picker.item_count - 1, path)
-			listed[path.get_base_dir()] = true
-	var dir := DirAccess.open(data_root)
-	if dir == null: return
-	for folder in dir.get_directories():
-		var path := data_root.path_join(folder).path_join("character.rigpop.json")
-		if FileAccess.file_exists(path) and not listed.has(path.get_base_dir()):
-			var data = JSON.parse_string(FileAccess.get_file_as_string(path))
-			if data is Dictionary:
-				library_picker.add_item(str(data.get("name", folder)))
-				library_picker.set_item_metadata(library_picker.item_count - 1, path)
+	library_picker.add_separator("内置模板")
+	var active_index := -1
+	for kind in LIBRARY_TEMPLATES:
+		var index := library_picker.item_count
+		library_picker.add_item(LIBRARY_TEMPLATES[kind])
+		library_picker.set_item_metadata(index, StringName(kind))
+		if doc.path.is_empty() and active_template == kind: active_index = index
+
+	var current_path: String = "" if doc.path.is_empty() else doc.path.path_join("character.rigpop.json")
+	var project_paths := recent_paths.duplicate()
+	if not current_path.is_empty() and not project_paths.has(current_path): project_paths.push_front(current_path)
+	for directory: String in [data_root, legacy_data_root]:
+		if not DirAccess.dir_exists_absolute(directory): continue
+		for folder in DirAccess.get_directories_at(directory):
+			var project := directory.path_join(folder)
+			for member in PetProjectImport.member_files(project):
+				if not project_paths.has(member): project_paths.append(member)
+			var path := project.path_join("character.rigpop.json")
+			if FileAccess.file_exists(path) and not project_paths.has(path): project_paths.append(path)
+
+	var has_project_section := false
+	if current_path.is_empty() and active_index < 0:
+		library_picker.add_separator("本机工程")
+		has_project_section = true
+		active_index = library_picker.item_count
+		library_picker.add_item(doc.model.name)
+	for path: String in project_paths:
+		var is_current := path == current_path
+		if not is_current and not FileAccess.file_exists(path): continue
+		var model = doc.model if is_current else JSON.parse_string(FileAccess.get_file_as_string(path))
+		if not model is Dictionary: continue
+		if not has_project_section:
+			library_picker.add_separator("本机工程")
+			has_project_section = true
+		var index := library_picker.item_count
+		library_picker.add_item(str(model.get("name", path.get_base_dir().get_file())))
+		library_picker.set_item_metadata(index, path)
+		if is_current: active_index = index
+	library_picker.select(active_index)
+
+func select_library_item(index: int) -> void:
+	var entry: Variant = library_picker.get_item_metadata(index)
+	flush_field()
+	if entry is StringName:
+		guard(func() -> void: new_character(String(entry)))
+	elif entry is String:
+		guard(func() -> void: load_project(entry))
+
+func open_library_folder() -> void:
+	if OS.shell_open(data_root) != OK:
+		notify("无法打开本机存档目录：" + data_root, true)
 
 func select_part(id: String) -> void:
-	selected = id
+	select_parts(PackedStringArray() if id.is_empty() else PackedStringArray([id]))
+
+func select_parts(ids: PackedStringArray) -> void:
+	stage.selected_ids = ids
+	if not ids.has(selected): selected = ids[0] if not ids.is_empty() else ""
 	rebuild_tree()
 	rebuild_inspector()
 	update_canvas()
@@ -347,6 +419,9 @@ func update_canvas(preserve_motion: bool = false) -> void:
 	stage.visible = mode in [0, 3]
 	pixel.visible = mode == 1
 	game_container.visible = mode == 2
+	canvas_tool_rail.visible = mode != 2
+	stage_tools.visible = mode in [0, 3]
+	pixel_tools.visible = mode == 1
 	for i in 4: mode_buttons[i].button_pressed = mode == i
 	stage.selected = selected
 	stage.update_view(doc.model, doc.textures, action_id, frame, preserve_motion)
@@ -416,6 +491,7 @@ func _process(delta: float) -> void:
 
 func begin_change() -> void:
 	before = doc.snapshot()
+	drag_remainders.clear()
 
 func begin_pixel_stroke() -> void:
 	playing = false
@@ -424,7 +500,7 @@ func begin_pixel_stroke() -> void:
 	var asset := prepare_frame_image()
 	if not asset.is_empty() and pixel.image != doc.images[asset]:
 		var pan: Vector2 = pixel.pan
-		pixel.set_image(doc.images[asset])
+		pixel.set_image(doc.images[asset], true)
 		pixel.pan = pan
 
 func commit_change(text: String) -> void:
@@ -464,20 +540,285 @@ func redo() -> void:
 		notify("已重做")
 
 func drag_part(id: String, offset: Vector2) -> void:
-	var p := Character.find_part(doc.model, id)
-	if p.is_empty(): return
-	var transforms := Character.transforms(doc.model, Character.find_action(doc.model, action_id), frame)
+	var clip := Character.find_action(doc.model, action_id)
+	var transforms := Character.transforms(doc.model, clip, frame)
+	var ids: PackedStringArray = stage.selected_ids if stage.selected_ids.has(id) else PackedStringArray([id])
+	for member in ids:
+		var part := Character.find_part(doc.model, member)
+		if not part.is_empty() and not has_selected_parent(part, ids):
+			move_part(part, offset, transforms, clip)
+	update_canvas()
+
+func has_selected_parent(part: Dictionary, ids: PackedStringArray) -> bool:
+	var parent := str(part.parent)
+	while not parent.is_empty():
+		if ids.has(parent): return true
+		parent = str(Character.find_part(doc.model, parent).get("parent", ""))
+	return false
+
+func move_part(p: Dictionary, offset: Vector2, transforms: Dictionary, clip: Dictionary) -> void:
 	if transforms.has(p.parent):
 		var parent: Transform2D = transforms[p.parent]
 		offset = parent.basis_xform_inv(offset)
-	if key_edit:
-		var clip := Character.find_action(doc.model, action_id)
-		var pose := Character.pose(clip, id, frame)
-		pose.position = [pose.position[0] + offset.x, pose.position[1] + offset.y]
+	var snap_pixels: bool = stage.view.pixel_grid_enabled()
+	if snap_pixels:
+		offset += drag_remainders.get(p.id, Vector2.ZERO)
+		drag_remainders[p.id] = offset - offset.round()
+		offset = offset.round()
+	if key_edit and not clip.is_empty():
+		var pose := Character.pose(clip, p.id, frame)
+		var position := Character.vec(pose.get("position", [0, 0])) + offset
+		if snap_pixels: position = position.round()
+		pose.position = [position.x, position.y]
+		Character.set_key(clip, p.id, frame, pose)
+	else:
+		var position := Character.vec(p.position) + offset
+		if snap_pixels: position = position.round()
+		p.position = [position.x, position.y]
+
+func rotate_part(id: String, delta: float) -> void:
+	var part := Character.find_part(doc.model, id)
+	var initial := Character.find_part(before.get("model", {}), id)
+	if part.is_empty() or initial.is_empty(): return
+	var clip := Character.find_action(doc.model, action_id)
+	if key_edit and not clip.is_empty():
+		var old_clip := Character.find_action(before.model, action_id)
+		var pose := Character.pose(old_clip, id, frame)
+		pose.rotation = float(pose.get("rotation", 0.0)) + delta
 		Character.set_key(clip, id, frame, pose)
 	else:
-		p.position = [p.position[0] + offset.x, p.position[1] + offset.y]
+		part.rotation = float(initial.rotation) + delta
 	update_canvas()
+
+func move_rotation_pivot(id: String, offset: Vector2) -> void:
+	var part := Character.find_part(doc.model, id)
+	var initial := Character.find_part(before.get("model", {}), id)
+	if part.is_empty() or initial.is_empty(): return
+	if stage.view.pixel_grid_enabled(): offset = offset.round()
+	if offset.is_zero_approx() and not initial.has("rotation_pivot") and not initial.has("rotation_anchor"):
+		part.erase("rotation_pivot")
+		part.erase("rotation_anchor")
+	else:
+		var pose := Character.pose(Character.find_action(before.model, action_id), id, frame)
+		var angle := Character.rotation_radians(initial, pose)
+		var pivot := Character.rotation_pivot(initial) + offset
+		var anchor := Character.rotation_anchor(initial) + offset.rotated(angle)
+		part.rotation_pivot = [pivot.x, pivot.y]
+		part.rotation_anchor = [anchor.x, anchor.y]
+	update_canvas()
+
+func duplicate_drag_layer(id: String) -> void:
+	var part := Character.find_part(doc.model, id)
+	if part.is_empty() or doc.model.parts.size() >= 256: return
+	var copy := part.duplicate(true)
+	copy.id = Character.uid("part")
+	copy.name += " 副本"
+	var assets := {}
+	copy.asset = duplicate_layer_asset(copy.id, part.asset, assets)
+	for clip in doc.model.actions:
+		if not clip.tracks.has(id): continue
+		var keys: Array = clip.tracks[id].duplicate(true)
+		for key in keys:
+			if key.has("asset"): key.asset = duplicate_layer_asset(copy.id, key.asset, assets)
+		clip.tracks[copy.id] = keys
+	doc.model.parts.append(copy)
+	place_layer(copy, part)
+	doc.refresh_textures()
+	select_part(copy.id)
+
+func duplicate_layer_asset(id: String, asset: String, assets: Dictionary) -> String:
+	if not assets.has(asset):
+		var path := "assets/%s_%d.png" % [id, assets.size()]
+		assets[asset] = path
+		doc.images[path] = doc.images[asset].duplicate()
+	return assets[asset]
+
+func drag_vertex(id: String, index: int, offset: Vector2) -> void:
+	var part := Character.find_part(doc.model, id)
+	if not part.has("mesh"): return
+	var pixel_size := Vector2.ZERO
+	if stage.view.pixel_grid_enabled():
+		var pose := Character.pose(Character.find_action(doc.model, action_id), id, frame)
+		var image: Image = doc.images.get(pose.get("asset", part.asset))
+		if image != null: pixel_size = image.get_size()
+	ArtMesh.move_vertex(part.mesh, index, offset, pixel_size)
+	update_canvas()
+
+func create_mesh(part: Dictionary, density: int) -> void:
+	var image: Image = doc.images.get(part.asset)
+	if image == null or image.get_used_rect().size == Vector2i.ZERO:
+		notify("先绘制或导入像素，再生成网格。", true)
+		return
+	edit("生成三角网格", func() -> void: part.mesh = ArtMesh.for_image(image, density))
+	stage.set_tool("move")
+	stage.mesh_mode = true
+	stage.select_vertex(-1)
+	stage.queue_redraw()
+	rebuild_inspector.call_deferred()
+
+func show_physics_sections(part: Dictionary) -> void:
+	var image: Image = doc.images.get(part.asset)
+	if image == null or not image.get_used_rect().has_area():
+		notify("请先为部件添加贴图", true)
+		return
+	var spring: Dictionary = part.get("spring", {})
+	if (not part.has("mesh") or not spring.has("sections") or part.get("physics_pinned", false)
+			or not spring.get("enabled", false) or not spring.get("bend", false)):
+		edit("启用物理分段", func() -> void:
+			if not part.has("mesh"): part.mesh = ArtMesh.for_image(image, 10)
+			if spring.is_empty():
+				spring = Bending.spring_preset("ear" if part.get("role", "") in ["ear_l", "ear_r"] else "tail")
+				var size := image.get_used_rect().size
+				if size.y > size.x: spring.axis_angle = -90 if float(part.pivot[1]) > image.get_height() * 0.5 else 90
+			spring.enabled = true
+			spring.bend = true
+			spring.segments = clampi(int(spring.get("segments", 4)), 2, 8)
+			spring.sections = Bending.sections_for(spring, int(spring.segments))
+			part.spring = spring
+			part.physics_pinned = false)
+	stage.set_tool("move")
+	stage.mesh_mode = true
+	stage.glue_tool = false
+	stage.adding_vertex = false
+	stage.sections_mode = true
+	stage.queue_redraw()
+	inspector_panel.show_page("网格")
+
+func set_section_count(part: Dictionary, count: int) -> void:
+	edit("修改物理分段数量", func() -> void:
+		part.spring.segments = count
+		if part.spring.has("sections"):
+			if count > 1: part.spring.sections = Bending.sections_for(part.spring, count)
+			else: part.spring.erase("sections"))
+	rebuild_inspector.call_deferred()
+
+func edit_section_handle(id: String, index: int, field: String, value: float) -> void:
+	var part := Character.find_part(doc.model, id)
+	if part.is_empty(): return
+	match field:
+		"pin", "axis_angle": part.spring[field] = value
+		"end", "turn": part.spring.sections[index][field] = value
+	stage.view.queue_redraw()
+	stage.queue_redraw()
+
+func glue_section_root(part: Dictionary) -> void:
+	var target := Character.find_part(doc.model, str(part.get("parent", "")))
+	var source_image: Image = doc.images.get(part.asset)
+	var target_image: Image = doc.images.get(target.get("asset", ""))
+	if target.is_empty() or target_image == null or source_image == null or not part.has("mesh"): return
+	var parts := {}
+	for member in doc.model.parts: parts[member.id] = member
+	if ArtMesh.target_cycle(parts, part.id, target.id):
+		notify("这个目标会形成胶水循环", true)
+		return
+	var pins := ArtMesh.root_overlap(part, target, source_image, target_image, Character.transforms(doc.model, {}, 0))
+	if pins.is_empty():
+		notify("根部与父图层没有可黏合的重叠点", true)
+		return
+	edit("胶合物理根部", func() -> void:
+		part.mesh.target = target.id
+		part.mesh.pins = pins
+		part.mesh.erase("weights")
+		part.mesh.strength = 1.0
+		for key in pins:
+			if part.mesh.has("fixed"): part.mesh.fixed.erase(key))
+	rebuild_inspector.call_deferred()
+
+func set_mesh_target(part: Dictionary, target_id: String) -> void:
+	if target_id.is_empty():
+		edit("解除图层胶水", func() -> void:
+			part.mesh.target = ""
+			part.mesh.pins = {}
+			part.mesh.erase("weights"))
+	else:
+		var target := Character.find_part(doc.model, target_id)
+		var parts := {}
+		for candidate in doc.model.parts: parts[candidate.id] = candidate
+		if target.is_empty() or ArtMesh.target_cycle(parts, part.id, target_id):
+			notify("这个目标会形成胶水循环", true)
+			rebuild_inspector.call_deferred()
+			return
+		var pins := mesh_overlap(part, target)
+		if pins.is_empty():
+			notify("绑定姿势下没有覆盖两张图片的网格点。可调整图层位置或提高网格密度。", true)
+			rebuild_inspector.call_deferred()
+			return
+		edit("绑定重叠网格顶点", func() -> void:
+			var same_target: bool = part.mesh.target == target_id
+			var weights := {}
+			for key in pins: weights[key] = ArtMesh.glue_weight(part.mesh, key) if same_target else 0.0
+			part.mesh.target = target_id
+			part.mesh.pins = pins
+			part.mesh.weights = weights)
+	rebuild_inspector.call_deferred()
+
+func mesh_overlap(part: Dictionary, target: Dictionary) -> Dictionary:
+	if target.is_empty(): return {}
+	var source_image: Image = doc.images.get(part.asset)
+	var target_image: Image = doc.images.get(target.asset)
+	if source_image == null or target_image == null: return {}
+	return ArtMesh.overlap(part, target, source_image, target_image, Character.transforms(doc.model, {}, 0))
+
+func toggle_vertex_glue(id: String, index: int) -> void:
+	var part := Character.find_part(doc.model, id)
+	var key := str(index)
+	if part.mesh.pins.has(key):
+		edit("解除顶点黏合", func() -> void:
+			part.mesh.pins.erase(key)
+			if part.mesh.has("weights"): part.mesh.weights.erase(key))
+		return
+	var target := Character.find_part(doc.model, part.mesh.target)
+	var overlap := mesh_overlap(part, target)
+	if overlap.has(key):
+		edit("黏合重叠顶点", func() -> void: part.mesh.pins[key] = overlap[key])
+
+func paint_glue(id: String, points: PackedVector2Array, center: Vector2, radius: float, amount: float) -> void:
+	var part := Character.find_part(doc.model, id)
+	if not part.has("mesh"): return
+	if ArtMesh.paint_glue(part.mesh, points, center, radius, amount):
+		stage.view.queue_redraw()
+		stage.mesh_overlay.queue_redraw()
+
+func add_mesh_vertex(id: String, uv: Vector2) -> void:
+	var part := Character.find_part(doc.model, id)
+	if not part.has("mesh"): return
+	var revised: Dictionary = part.mesh.duplicate(true)
+	var index := ArtMesh.add_vertex(revised, uv)
+	if index < 0:
+		notify("此处无法加点，请在三角形内选择离现有顶点稍远的位置")
+		return
+	edit("添加网格顶点", func() -> void:
+		part.mesh = revised
+		if not revised.target.is_empty():
+			var pins := mesh_overlap(part, Character.find_part(doc.model, revised.target))
+			var key := str(index)
+			if pins.has(key):
+				revised.pins[key] = pins[key]
+				if not revised.has("weights"): revised.weights = {}
+				revised.weights[key] = 0.0)
+	stage.select_vertex(index)
+	notify("已添加网格顶点")
+
+func delete_mesh_vertex(id: String, index: int) -> void:
+	var part := Character.find_part(doc.model, id)
+	if not part.has("mesh"): return
+	var revised: Dictionary = part.mesh.duplicate(true)
+	if not ArtMesh.remove_vertex(revised, index):
+		notify("此顶点需要保留以维持贴图边界或有效三角形")
+		return
+	edit("删除网格顶点", func() -> void: part.mesh = revised)
+	stage.select_vertex(-1)
+
+func toggle_mesh_fixed(id: String, index: int) -> void:
+	var part := Character.find_part(doc.model, id)
+	if not part.has("mesh") or index < 0 or index >= ArtMesh.grid(part.mesh).uv.size(): return
+	edit("切换网格顶点固定", func() -> void:
+		var fixed: Dictionary = part.mesh.get("fixed", {})
+		var key := str(index)
+		if fixed.has(key): fixed.erase(key)
+		else: fixed[key] = true
+		part.mesh.fixed = fixed)
+	rebuild_inspector.call_deferred()
 
 func insert_key() -> void:
 	if selected.is_empty(): return
@@ -551,11 +892,30 @@ func open_project() -> void:
 	file_dialog.current_dir = data_root
 	file_dialog.popup_centered()
 
+func choose_pet_project() -> void:
+	file_purpose = "pet_project"
+	file_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+	file_dialog.filters = PackedStringArray(["manifest.json, *.rigpop.json ; RigPop 桌宠包或角色工程"])
+	file_dialog.title = "导入桌宠工程 · 选择 Manifest 或角色 JSON"
+	file_dialog.popup_centered()
+
+func import_pet_project(path: String) -> void:
+	var result := PetProjectImport.import_to(path, data_root)
+	if not result.error.is_empty():
+		notify(result.error, true)
+		return
+	load_project(result.path)
+	notify("已导入 %d 个可编辑角色到本机工程" % result.count)
+
 func load_project(path: String) -> void:
 	var next := Store.new()
 	var error := next.open_file(path)
-	if not error.is_empty(): notify(error, true); return
+	if not error.is_empty():
+		refresh_library()
+		notify(error, true)
+		return
 	doc = next
+	active_template = ""
 	remember_project()
 	history = History.new()
 	frame = 0
@@ -570,6 +930,8 @@ func file_selected(path: String) -> void:
 	elif file_purpose == "replace": replace_image(path)
 	elif file_purpose == "frame_image": replace_image(path, true)
 	elif file_purpose == "psd": accept_psd(path)
+	elif file_purpose == "psd_layers": accept_psd(path, true)
+	elif file_purpose == "pet_project": guard(func() -> void: import_pet_project(path))
 
 func show_new() -> void:
 	var dialog := AcceptDialog.new()
@@ -577,21 +939,57 @@ func show_new() -> void:
 	dialog.min_size = Vector2i(400, 200)
 	var col := VBoxContainer.new()
 	dialog.add_child(col)
-	outline_button(col, "三头身 OC 底模 · 分层人形与可换配饰", func() -> void: dialog.hide(); guard(func() -> void: new_character("oc")))
-	outline_button(col, "Kiki · Q 版赛博松鼠（完整立绘动画）", func() -> void: dialog.hide(); guard(func() -> void: new_character("kiki")))
-	outline_button(col, "蓝衣冒险家 · Q 版人形（含动作与表情）", func() -> void: dialog.hide(); guard(func() -> void: new_character("adventurer")))
-	outline_button(col, "灵犀 · 四足小兽（含预设动作）", func() -> void: dialog.hide(); guard(func() -> void: new_character("lingxi")))
-	outline_button(col, "果冻团子 · 非人形", func() -> void: dialog.hide(); guard(func() -> void: new_character("slime")))
-	outline_button(col, "人形基础 · 分部件骨架", func() -> void: dialog.hide(); guard(func() -> void: new_character("traveler")))
-	outline_button(col, "从 PSD 导入分层角色", func() -> void: dialog.hide(); guard(import_psd))
-	outline_button(col, "空白角色", func() -> void: dialog.hide(); guard(func() -> void: new_character("empty")))
+	for kind in LIBRARY_TEMPLATES:
+		outline_button(col, LIBRARY_TEMPLATES[kind], func() -> void: dialog.queue_free(); guard(func() -> void: new_character(kind)))
+	outline_button(col, "火柴人桌宠 · 绑定键盘或数位板", func() -> void: dialog.queue_free(); show_new_desktop_pet())
+	outline_button(col, "从 PSD 导入分层角色", func() -> void: dialog.queue_free(); guard(import_psd))
+	outline_button(col, "空白角色", func() -> void: dialog.queue_free(); guard(func() -> void: new_character("empty")))
 	add_child(dialog)
 	dialog.popup_centered()
 	dialog.canceled.connect(dialog.queue_free)
 	dialog.confirmed.connect(dialog.queue_free)
 
+func show_new_desktop_pet() -> void:
+	var dialog := ConfirmationDialog.new()
+	dialog.title = "新建火柴人桌宠"
+	dialog.ok_button_text = "创建"
+	dialog.cancel_button_text = "取消"
+	var list := VBoxContainer.new()
+	dialog.add_child(list)
+	var boxes := {}
+	for kind in DesktopProfiles.LABELS:
+		var option := CheckBox.new()
+		option.text = DesktopProfiles.LABELS[kind]
+		option.button_pressed = kind == "normal"
+		boxes[kind] = option
+		list.add_child(option)
+		option.toggled.connect(func(_value: bool) -> void:
+			dialog.get_ok_button().disabled = not boxes.values().any(func(box: CheckBox) -> bool: return box.button_pressed))
+	dialog.confirmed.connect(func() -> void:
+		var items := []
+		for kind in boxes:
+			if boxes[kind].button_pressed: items.append(DesktopProfiles.profile(kind))
+		dialog.queue_free()
+		guard(func() -> void:
+			new_character("oc")
+			edit("绑定桌宠配置", func() -> void: doc.model.modules[DesktopProfiles.MODULE] = {"items": items, "active": 0})
+			set_mode(3)))
+	dialog.canceled.connect(dialog.queue_free)
+	add_child(dialog)
+	dialog.popup_centered(Vector2i(360, 252))
+
+func show_desktop_profiles() -> void:
+	var dialog := DesktopProfilesDialog.new()
+	dialog.setup(doc.model)
+	dialog.saved.connect(func(settings: Dictionary) -> void:
+		edit("修改桌宠配置", func() -> void: doc.model.modules[DesktopProfiles.MODULE] = settings))
+	add_child(dialog)
+	dialog.popup_centered(Vector2i(568, 360))
+
 func new_character(kind: String) -> void:
 	doc = Templates.make(kind)
+	active_template = kind if LIBRARY_TEMPLATES.has(kind) else ""
+	if not active_template.is_empty(): doc.saved_fingerprint = doc.fingerprint()
 	if kind == "empty":
 		doc.model = Character.empty("未命名角色")
 		doc.model.actions = [Character.action("idle", "待机")]
@@ -600,12 +998,14 @@ func new_character(kind: String) -> void:
 		doc.images.clear()
 		doc.refresh_textures()
 	history = History.new()
+	playing = false
 	frame = 0
 	action_id = "idle"
 	refresh_all()
 	if mode == 2: game_world.configure(doc.model, doc.textures)
 
 func duplicate_character() -> void:
+	active_template = ""
 	doc.model.id = Character.uid("character")
 	doc.model.name += " 副本"
 	doc.path = ""
@@ -619,6 +1019,7 @@ func add_part() -> void:
 	edit("添加部件", func() -> void:
 		var p := Character.part(id, "新部件", selected, [0, 0], [8, 8], 6)
 		doc.model.parts.append(p)
+		place_layer(p, Character.find_part(doc.model, selected))
 		var img := Image.create(16, 16, false, Image.FORMAT_RGBA8)
 		img.fill(Color.TRANSPARENT)
 		doc.images[p.asset] = img
@@ -631,6 +1032,10 @@ func delete_part() -> void:
 	edit("删除部件", func() -> void:
 		for child in doc.model.parts:
 			if child.parent == selected: Character.reparent(doc.model, child.id, p.parent)
+			if child.get("mesh", {}).get("target", "") == selected:
+				child.mesh.target = ""
+				child.mesh.pins = {}
+				child.mesh.erase("weights")
 		doc.model.parts.erase(p)
 		for clip in doc.model.actions:
 			clip.tracks.erase(selected)
@@ -684,15 +1089,15 @@ func import_image() -> void:
 	file_dialog.title = "导入美术素材"
 	file_dialog.popup_centered()
 
-func import_psd() -> void:
-	file_purpose = "psd"
+func import_psd(append_layers: bool = false) -> void:
+	file_purpose = "psd_layers" if append_layers else "psd"
 	file_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
 	file_dialog.filters = PackedStringArray(["*.psd ; Photoshop 分层文件"])
-	file_dialog.title = "导入 PSD 分层角色"
+	file_dialog.title = "向当前工程添加 PSD 图层" if append_layers else "从 PSD 新建角色"
 	file_dialog.popup_centered()
 
 ## 读取 PSD、按骨骼模板自动匹配图层，然后让用户逐项确认后再装配。
-func accept_psd(path: String) -> void:
+func accept_psd(path: String, append_layers: bool = false) -> void:
 	var reader := PsdReader.new()
 	var progress := AcceptDialog.new()
 	progress.title = "PSD 导入"
@@ -715,9 +1120,10 @@ func accept_psd(path: String) -> void:
 		notify(error, true)
 		return
 	var dialog := PsdImportDialog.new()
-	dialog.setup(reader, path)
+	dialog.setup(reader, path, append_layers)
 	dialog.import_requested.connect(func(chosen: Array, rig: String) -> void:
-		apply_psd(path, reader, chosen, rig))
+		if append_layers: append_psd_layers(path, reader.layers, chosen)
+		else: apply_psd(path, reader, chosen, rig))
 	add_child(dialog)
 	dialog.popup_centered(Vector2i(660, 480))
 
@@ -741,6 +1147,7 @@ func apply_psd(path: String, _reader: RefCounted, chosen: Array, rig: String) ->
 		mapping.append({"key": entry.get("key", ""), "name": entry.name, "part": entry.part_id, "role": entry.get("role", "")})
 	model.modules["import.psd"] = {"source": path.get_file(), "source_file": source_key, "layers": mapping,
 		"imported_at": Time.get_datetime_string_from_system()}
+	model.modules["import.psd"].origin = psd_origin(chosen)
 	var errors := Character.validate(model)
 	if not errors.is_empty():
 		notify("\n".join(errors), true)
@@ -748,6 +1155,7 @@ func apply_psd(path: String, _reader: RefCounted, chosen: Array, rig: String) ->
 	begin_change()
 	doc.restore(candidate.snapshot())
 	doc.path = ""
+	active_template = ""
 	selected = str(model.parts[0].id)
 	action_id = str(model.actions[0].id)
 	frame = 0
@@ -756,6 +1164,55 @@ func apply_psd(path: String, _reader: RefCounted, chosen: Array, rig: String) ->
 	refresh_all()
 	notify("已导入 %d 个部件与 %d 个动作" % [chosen.size(), model.actions.size()])
 
+func psd_origin(entries: Array) -> Array:
+	var bounds := Rect2(entries[0].position, entries[0].size)
+	for entry in entries:
+		bounds = bounds.merge(Rect2(entry.position, entry.size))
+	return [bounds.get_center().x, bounds.end.y]
+
+func append_psd_layers(path: String, all_layers: Array, chosen: Array) -> void:
+	if chosen.is_empty(): return
+	if doc.model.parts.size() + chosen.size() > 256:
+		notify("添加后会超过 256 个部件", true)
+		return
+	var source_data := FileAccess.get_file_as_bytes(path)
+	if source_data.is_empty():
+		notify("无法读取 PSD 源文件", true)
+		return
+	var source_key := "sources/" + FileAccess.get_sha256(path).left(20) + ".psd"
+	var origin := psd_origin(all_layers)
+	for record in Store.psd_records(doc.model):
+		if record is Dictionary and record.get("source_file") == source_key and Character.valid_vector(record.get("origin")):
+			origin = record.origin
+			break
+	var ordered := chosen.duplicate()
+	ordered.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a.get("z", 0)) < int(b.get("z", 0)))
+	begin_change()
+	var reference := Character.find_part(doc.model, selected)
+	var mapping := []
+	for entry in ordered:
+		var id := Character.uid("part")
+		var pivot := Vector2(entry.size) * 0.5
+		var position := Vector2(entry.position) + pivot - Character.vec(origin)
+		var part := Character.part(id, entry.name, "", [position.x, position.y], [pivot.x, pivot.y], 0)
+		part.visible = bool(entry.get("visible", true))
+		doc.model.parts.append(part)
+		place_layer(part, reference)
+		reference = part
+		doc.images[part.asset] = entry.image
+		mapping.append({"key": entry.get("key", ""), "name": entry.name, "part": id, "role": ""})
+	doc.sources[source_key] = source_data
+	if not doc.model.has("modules"): doc.model.modules = {}
+	var settings: Dictionary = doc.model.modules.get("import.psd", {})
+	var records: Array = settings.get("imports", [])
+	records.append({"source": path.get_file(), "source_file": source_key, "origin": origin, "layers": mapping})
+	settings.imports = records
+	doc.model.modules["import.psd"] = settings
+	doc.refresh_textures()
+	selected = reference.id
+	commit_change("添加 PSD 图层")
+	refresh_all()
+	notify("已添加 %d 个 PSD 图层" % chosen.size())
 
 func accept_image(path: String) -> void:
 	var img := Image.load_from_file(path)
@@ -793,6 +1250,7 @@ func accept_image(path: String) -> void:
 		var frame_size := Vector2i(img.get_width() / int(cols.value), img.get_height() / int(rows.value))
 		var p := Character.part(id, path.get_basename().get_file(), "", [0, 0], [frame_size.x / 2, frame_size.y], 5)
 		doc.model.parts.append(p)
+		place_layer(p, Character.find_part(doc.model, selected))
 		var clip := Character.action(Character.uid("action"), p.name, count)
 		for i in count:
 			var asset := "assets/%s_%03d.png" % [id, i]
@@ -834,6 +1292,8 @@ func show_presets() -> void:
 		var clip := Templates.apply_preset(doc.model, str(preset))
 		if not clip.is_empty(): clips.append(clip)
 	clips.append_array(PresetStore.load_clips(data_root.path_join("presets"), doc.model))
+	if legacy_data_root != data_root:
+		clips.append_array(PresetStore.load_clips(legacy_data_root.path_join("presets"), doc.model))
 	var checks: Array = []
 	for clip in clips:
 		var existing := not Character.find_action(doc.model, str(clip.id)).is_empty()
@@ -899,11 +1359,7 @@ func show_export() -> void:
 			dialog.hide()
 			dialog.queue_free()
 			if target == "桌宠":
-				var designer := preload("res://editor/desktop_icon_dialog.gd").new()
-				designer.theme = theme
-				designer.export_selected.connect(func(icon: Image) -> void: choose_export_directory(target, icon))
-				add_child(designer)
-				designer.popup_centered()
+				show_desktop_companions()
 			else:
 				choose_export_directory(target), "export")
 	add_child(dialog)
@@ -911,9 +1367,79 @@ func show_export() -> void:
 	dialog.confirmed.connect(dialog.queue_free)
 	dialog.canceled.connect(dialog.queue_free)
 
-func choose_export_directory(target: String, icon: Image = null) -> void:
+func show_desktop_companions() -> void:
+	var dialog := AcceptDialog.new()
+	dialog.title = "Windows 桌宠包"
+	dialog.ok_button_text = "取消"
+	var col := VBoxContainer.new()
+	dialog.add_child(col)
+	var siblings := PetProjectImport.member_files(doc.path.get_base_dir())
+	siblings.erase(doc.path.path_join("character.rigpop.json"))
+	if not siblings.is_empty():
+		outline_button(col, "导出已导入的桌宠组合", func() -> void:
+			dialog.hide()
+			dialog.queue_free()
+			var companions := []
+			for path in siblings:
+				var companion := Store.new()
+				var error: String = companion.open_file(path)
+				if not error.is_empty():
+					notify(error, true)
+					return
+				companions.append(companion)
+			choose_desktop_icon(companions))
+	for option in [["仅导出当前角色", ""], ["加入敲键猫 · 柚柚", "typing_cat"], ["加入火柴人", "oc"]]:
+		var kind: String = option[1]
+		outline_button(col, option[0], func() -> void:
+			dialog.hide()
+			dialog.queue_free()
+			var companions := []
+			if not kind.is_empty():
+				var companion := Templates.make(kind)
+				if kind == "oc":
+					companion.model.name = "火柴人"
+					var items := []
+					for profile_kind in DesktopProfiles.LABELS: items.append(DesktopProfiles.profile(profile_kind))
+					companion.model.modules[DesktopProfiles.MODULE] = {"items": items, "active": 0}
+				companions.append(companion)
+			choose_desktop_icon(companions))
+	outline_button(col, "加入已有角色工程…", func() -> void:
+		dialog.hide()
+		dialog.queue_free()
+		var picker := FileDialog.new()
+		picker.title = "选择配套角色工程"
+		picker.access = FileDialog.ACCESS_FILESYSTEM
+		picker.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+		picker.filters = PackedStringArray(["*.rigpop.json ; RigPop 角色工程"])
+		picker.file_selected.connect(func(path: String) -> void:
+			var companion := Store.new()
+			var error := companion.open_file(path)
+			picker.hide()
+			picker.queue_free()
+			if not error.is_empty(): notify(error, true)
+			elif companion.model.id == doc.model.id: notify("请选择另一个角色工程。", true)
+			else: choose_desktop_icon([companion]))
+		picker.canceled.connect(picker.queue_free)
+		add_child(picker)
+		picker.popup_centered(Vector2i(720, 440)))
+	dialog.confirmed.connect(dialog.queue_free)
+	dialog.canceled.connect(dialog.queue_free)
+	add_child(dialog)
+	dialog.popup_centered(Vector2i(360, 205))
+
+func choose_desktop_icon(companions: Array) -> void:
+	var designer := preload("res://editor/desktop_icon_dialog.gd").new()
+	designer.theme = theme
+	designer.export_selected.connect(func(icon: Image) -> void: choose_export_directory("桌宠", icon, companions))
+	add_child(designer)
+	var icon_path := PetProjectImport.icon_path(doc.path.get_base_dir())
+	if not icon_path.is_empty(): designer.import_icon(icon_path)
+	designer.popup_centered()
+
+func choose_export_directory(target: String, icon: Image = null, companions: Array = []) -> void:
 	export_kind = target
 	export_icon = icon
+	export_companions = companions
 	file_purpose = "export"
 	file_dialog.file_mode = FileDialog.FILE_MODE_OPEN_DIR
 	file_dialog.filters = PackedStringArray()
@@ -931,14 +1457,17 @@ func directory_selected(directory: String) -> void:
 		notify("已另存为  ·  " + directory)
 		return
 	if file_purpose != "export": return
-	var result: Dictionary = Exporter.export_package(doc, directory, export_kind, export_icon)
+	var result: Dictionary = Exporter.export_package(doc, directory, export_kind, export_icon, export_companions)
 	export_icon = null
+	export_companions = []
 	if not result.error.is_empty(): notify(result.error, true)
 	else: notify("导出完成  ·  " + result.path)
 
 func show_desktop_states() -> void:
 	var dialog := DesktopStatesDialog.new()
-	dialog.theme = theme
+	dialog.theme = ThemeKit.desktop_settings()
+	dialog.transient = true
+	dialog.exclusive = true
 	dialog.setup(doc.model)
 	dialog.applied.connect(func(items: Array) -> void:
 		edit("修改桌宠状态", func() -> void:
@@ -946,7 +1475,7 @@ func show_desktop_states() -> void:
 		if desktop_pid > 0 and OS.is_process_running(desktop_pid):
 			notify("桌宠状态已设置，重新启动试演后生效"))
 	add_child(dialog)
-	dialog.popup_centered(Vector2i(650, 420))
+	dialog.popup_centered(DesktopStatesDialog.WINDOW_SIZE)
 
 func show_desktop_effects() -> void:
 	var dialog := preload("res://editor/desktop_effects_dialog.gd").new()
@@ -1027,12 +1556,25 @@ func _shortcut_input(event: InputEvent) -> void:
 				if event.shift_pressed: save_as()
 				else: save_project()
 				get_viewport().set_input_as_handled()
-			KEY_Z: undo(); get_viewport().set_input_as_handled()
+			KEY_Z:
+				if event.shift_pressed: redo()
+				else: undo()
+				get_viewport().set_input_as_handled()
 			KEY_Y: redo(); get_viewport().set_input_as_handled()
 
 func flush_field() -> void:
 	var focus := get_viewport().gui_get_focus_owner()
 	if focus is LineEdit: focus.release_focus()
+
+func read_recent(directory: String) -> void:
+	var path := directory.path_join("recent.json")
+	if not FileAccess.file_exists(path): return
+	var items = JSON.parse_string(FileAccess.get_file_as_string(path))
+	if not items is Array: return
+	for item in items:
+		if recent_paths.size() >= 12: break
+		if item is String and not recent_paths.has(item) and FileAccess.file_exists(item):
+			recent_paths.append(item)
 
 func remember_project() -> void:
 	if doc.path.is_empty(): return

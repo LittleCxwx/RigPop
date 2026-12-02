@@ -2,25 +2,93 @@ extends RefCounted
 const Effects = preload("res://runtime/shared/pixel_effects.gd")
 
 const Character = preload("res://core/character.gd")
+const ArtMesh = preload("res://core/art_mesh.gd")
+const Bending = preload("res://core/accessory_glue.gd")
+const DesktopStates = preload("res://core/desktop_states.gd")
 const Rig = preload("res://core/rig.gd")
 const ThemeKit = preload("res://editor/theme.gd")
 
 var app: Control
+var tabs: HBoxContainer
+var scroll: ScrollContainer
+var page := "部件"
 
 func _init(editor: Control) -> void:
 	app = editor
 
+func build_tabs(container: HBoxContainer, content_scroll: ScrollContainer) -> void:
+	tabs = container
+	scroll = content_scroll
+	var group := ButtonGroup.new()
+	for title in ["角色", "部件", "网格", "动作"]:
+		var button: Button = app.tab_button(tabs, title, func() -> void: show_page(title))
+		button.toggle_mode = true
+		button.button_group = group
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.set_pressed_no_signal(title == page)
+
+func show_page(title: String) -> void:
+	app.flush_field()
+	page = title
+	for button: Button in tabs.get_children(): button.set_pressed_no_signal(button.text == page)
+	scroll.scroll_vertical = 0
+	render()
+
 func render() -> void:
 	if app.inspector == null: return
+	tabs.visible = app.mode == 0
 	for child in app.inspector.get_children():
 		app.inspector.remove_child(child)
 		child.queue_free()
 
-	section("角色")
+	if app.mode == 2:
+		game_inspector()
+		return
+	if app.mode == 3:
+		desktop_inspector()
+		return
+	if app.mode == 0 and page == "角色":
+		character_inspector()
+		return
+	if app.mode == 0 and page == "动作":
+		action_inspector()
+		return
+	var p := Character.find_part(app.doc.model, app.selected)
+	if p.is_empty():
+		section("尚无部件")
+		app.action_row(app.inspector, "添加部件", "new", app.add_part)
+		return
+	if app.mode == 1 and p.get("kind", "part") != "joint":
+		pixel_inspector(p)
+	elif app.mode == 0 and page == "网格":
+		section(p.name)
+		if p.get("kind", "part") == "joint":
+			app.inspector.add_child(app.label("请选中贴图部件"))
+		else:
+			mesh_fields(p)
+	else:
+		part_inspector(p)
+
+func character_inspector() -> void:
+	section("基础")
 	app.name_field(app.inspector, app.doc.model.name, func(text: String) -> void:
 		app.edit("重命名角色", func() -> void: app.doc.model.name = text)
 		app.refresh_library())
 	if app.mode == 0:
+		var sampling := OptionButton.new()
+		sampling.add_item("最近邻显示")
+		sampling.add_item("平滑显示")
+		sampling.add_item("像素模式 · 整格")
+		var art: Dictionary = app.doc.model.get("modules", {}).get("rigpop.art", {})
+		sampling.select(2 if art.get("pixel_grid", false) else int(art.get("texture_filter") == "linear"))
+		sampling.item_selected.connect(func(index: int) -> void:
+			app.edit("修改角色显示采样", func() -> void:
+				if not app.doc.model.has("modules"): app.doc.model.modules = {}
+				var settings: Dictionary = app.doc.model.modules.get("rigpop.art", {})
+				settings.texture_filter = "linear" if index == 1 else "nearest"
+				settings.pixel_grid = index == 2
+				app.doc.model.modules["rigpop.art"] = settings))
+		app.inspector.add_child(sampling)
 		var rig_picker := OptionButton.new()
 		rig_picker.add_item("自由结构")
 		rig_picker.set_item_metadata(0, "")
@@ -31,25 +99,11 @@ func render() -> void:
 		rig_picker.item_selected.connect(func(i: int) -> void: app.set_rig(str(rig_picker.get_item_metadata(i))))
 		app.inspector.add_child(rig_picker)
 
-	if app.mode == 2:
-		game_inspector()
-		return
-	if app.mode == 3:
-		desktop_inspector()
-		return
-	var p := Character.find_part(app.doc.model, app.selected)
-	if p.is_empty():
-		rule()
-		section("尚无部件")
-		app.action_row(app.inspector, "添加部件", "new", app.add_part)
-		return
-	if app.mode == 1 and p.get("kind", "part") != "joint":
-		pixel_inspector(p)
-		return
-	part_inspector(p)
+	rule()
+	section("项目")
+	app.action_row(app.inspector, "控制绑定", "keys", app.show_controls)
 
 func part_inspector(p: Dictionary) -> void:
-	rule()
 	var joint: bool = p.get("kind", "part") == "joint"
 	section(("关节 · " if joint else "部件 · ") + p.name)
 	app.name_field(app.inspector, p.name, func(text: String) -> void:
@@ -117,9 +171,21 @@ func part_inspector(p: Dictionary) -> void:
 		if joint: break
 		app.number_field(app.inspector, ["枢轴 X / px", "枢轴 Y / px"][axis], float(p.pivot[axis]), -1024, 1024, 1, func(v: float) -> void:
 			app.edit("修改枢轴", func() -> void: p.pivot[axis] = v))
+	if app.stage.tool == "rotate" and app.mode == 0:
+		var center := Character.vec(p.pivot) + Character.rotation_pivot(p)
+		for axis in 2:
+			app.number_field(app.inspector, ["圆心 X / px", "圆心 Y / px"][axis], center[axis], -4096, 4096, 0.1, func(value: float) -> void:
+				var current := Character.vec(p.pivot) + Character.rotation_pivot(p)
+				var offset := Vector2.ZERO
+				offset[axis] = value - current[axis]
+				app.edit("设置旋转圆心", func() -> void: app.move_rotation_pivot(p.id, offset)))
+		app.action_row(app.inspector, "重置旋转圆心", "undo", func() -> void:
+			app.edit("重置旋转圆心", func() -> void: app.move_rotation_pivot(p.id, -Character.rotation_pivot(p)))
+			app.rebuild_inspector.call_deferred())
 	if not joint:
-		app.number_field(app.inspector, "绘制层级", float(p.z), -100, 100, 1, func(v: float) -> void:
-			app.edit("修改层级", func() -> void: p.z = int(v)))
+		app.number_field(app.inspector, "绘制层级", float(p.z), -4096, 4096, 1, func(v: float) -> void:
+			app.edit("修改层级", func() -> void: p.z = int(v))
+			app.rebuild_tree.call_deferred())
 	app.check_field(app.inspector, "部件可见", bool(p.visible), func(v: bool) -> void:
 		app.edit("切换可见性", func() -> void: p.visible = v)
 		app.rebuild_tree())
@@ -132,9 +198,10 @@ func part_inspector(p: Dictionary) -> void:
 	if app.key_edit:
 		app.action_row(app.inspector, "删除当前关键帧", "trash", app.remove_key)
 
+func action_inspector() -> void:
+	var clip := Character.find_action(app.doc.model, app.action_id)
 	if not clip.is_empty():
-		rule()
-		section("动作 · " + clip.name)
+		section(clip.name)
 		app.name_field(app.inspector, clip.name, func(text: String) -> void:
 			app.edit("重命名动作", func() -> void: clip.name = text)
 			app.refresh_all())
@@ -177,6 +244,111 @@ func part_inspector(p: Dictionary) -> void:
 		app.action_row(app.inspector, "存为骨骼预设", "save", app.save_action_as_preset)
 		effect_fields(clip)
 
+func mesh_fields(part: Dictionary) -> void:
+	section("三角网格与胶水")
+	var spring: Dictionary = part.get("spring", {})
+	var show_sections: Button = app.action_row(app.inspector, "物理分段", "bone", func() -> void:
+		if app.stage.sections_mode and spring.has("sections"):
+			app.stage.sections_mode = false
+			app.stage.queue_redraw()
+			render.call_deferred()
+		else: app.show_physics_sections(part))
+	show_sections.toggle_mode = true
+	show_sections.set_pressed_no_signal(app.stage.sections_mode and spring.has("sections"))
+	show_sections.tooltip_text = "拖圆心调整分界，拖箭头旋转一段。Alt 拖第一支箭头调整整条链的轴向。"
+	if app.stage.sections_mode and spring.has("sections"):
+		app.number_field(app.inspector, "分段数", spring.segments, 2, 8, 1, func(value: float) -> void:
+			app.set_section_count(part, int(value)))
+		var glue_root: Button = app.action_row(app.inspector, "胶合根部到父层", "fit", func() -> void:
+			app.glue_section_root(part))
+		glue_root.disabled = str(part.parent).is_empty()
+		glue_root.tooltip_text = "在绑定姿势下将根部与父层重叠的顶点设为全强度胶水"
+	var mesh: Dictionary = part.get("mesh", {})
+	if mesh.is_empty():
+		var density := SpinBox.new()
+		density.min_value = 0
+		density.max_value = ArtMesh.MAX_DIVISIONS
+		density.value = 0
+		density.prefix = "密度"
+		density.tooltip_text = "0 为自动。根据图片大小、长宽比和透明轮廓选择细分。"
+		app.inspector.add_child(density)
+		app.action_row(app.inspector, "生成三角网格", "mesh", func() -> void: app.create_mesh(part, int(density.value)))
+		return
+	app.action_row(app.inspector, "显示网格顶点", "mesh", func() -> void:
+		app.stage.set_tool("move")
+		app.stage.mesh_mode = true
+		app.stage.glue_tool = false
+		app.stage.adding_vertex = false
+		app.stage.sections_mode = false
+		render()
+		app.stage.queue_redraw())
+	var tools := HBoxContainer.new()
+	tools.add_theme_constant_override("separation", 4)
+	app.inspector.add_child(tools)
+	var add: Button = app.outline_button(tools, "加点", func() -> void:
+		app.stage.set_tool("move")
+		app.stage.mesh_mode = true
+		app.stage.glue_tool = false
+		app.stage.sections_mode = false
+		app.stage.adding_vertex = not app.stage.adding_vertex
+		app.stage.queue_redraw()
+		render.call_deferred(), "new")
+	add.toggle_mode = true
+	add.set_pressed_no_signal(app.stage.adding_vertex)
+	add.tooltip_text = "在贴图上点一下添加顶点，也可在顶点编辑时双击"
+	var index: int = app.stage.selected_vertex()
+	var has_vertex: bool = index >= 0 and index < ArtMesh.grid(mesh).uv.size()
+	var remove: Button = app.outline_button(tools, "删点", func() -> void: app.delete_mesh_vertex(part.id, index), "trash")
+	remove.disabled = not has_vertex
+	remove.tooltip_text = "删除选中的顶点（Delete）"
+	var fixed: Button = app.outline_button(tools, "解锁" if has_vertex and ArtMesh.fixed_vertex(mesh, index) else "固定",
+		func() -> void: app.toggle_mesh_fixed(part.id, index), "fit")
+	fixed.disabled = not has_vertex
+	fixed.tooltip_text = "切换顶点局部固定（F）"
+	for button: Button in tools.get_children(): button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var targets := OptionButton.new()
+	targets.fit_to_longest_item = false
+	targets.add_item("胶水目标 · 无")
+	targets.set_item_metadata(0, "")
+	for candidate in app.doc.model.parts:
+		if candidate.id == part.id or candidate.get("kind", "part") == "joint": continue
+		targets.add_item(candidate.name)
+		targets.set_item_metadata(targets.item_count - 1, candidate.id)
+		if candidate.id == mesh.target: targets.select(targets.item_count - 1)
+	targets.tooltip_text = "选择目标图层，以绑定姿势下两张贴图的不透明重叠区确定黏合点。"
+	targets.item_selected.connect(func(index: int) -> void:
+		app.set_mesh_target(part, str(targets.get_item_metadata(index))))
+	app.inspector.add_child(targets)
+	if not mesh.target.is_empty():
+		var brush := OptionButton.new()
+		for option in ["顶点编辑", "涂抹胶水", "擦除胶水"]: brush.add_item(option)
+		brush.tooltip_text = "Alt 临时擦除。Ctrl 拖动预览。Ctrl+Shift 拖动胶水目标。"
+		brush.select((2 if app.stage.glue_erase else 1) if app.stage.glue_tool else 0)
+		brush.item_selected.connect(func(index: int) -> void:
+			app.stage.set_tool("move")
+			app.stage.mesh_mode = true
+			app.stage.glue_tool = index != 0
+			app.stage.glue_erase = index == 2
+			app.stage.adding_vertex = false
+			app.stage.sections_mode = false
+			app.stage.queue_redraw()
+			render.call_deferred())
+		app.inspector.add_child(brush)
+		if app.stage.glue_tool:
+			app.number_field(app.inspector, "笔刷半径 / px", app.stage.glue_radius, 2, 128, 1, func(value: float) -> void:
+				app.stage.glue_radius = value
+				app.stage.mesh_overlay.queue_redraw())
+			app.number_field(app.inspector, "笔刷力度 / %", app.stage.glue_strength * 100.0, 1, 100, 1, func(value: float) -> void:
+				app.stage.glue_strength = value / 100.0)
+		app.number_field(app.inspector, "整体强度 / %", mesh.strength * 100.0, 0, 100, 1, func(value: float) -> void:
+			app.edit("调整网格黏合强度", func() -> void: mesh.strength = value / 100.0))
+		app.action_row(app.inspector, "重算重叠点", "fit", func() -> void: app.set_mesh_target(part, mesh.target))
+	app.action_row(app.inspector, "重置顶点位置", "undo", func() -> void:
+		app.edit("重置网格顶点", func() -> void: mesh.offsets.clear()))
+	app.action_row(app.inspector, "移除网格", "trash", func() -> void:
+		app.edit("移除网格", func() -> void: part.erase("mesh"))
+		app.rebuild_inspector.call_deferred())
+
 func motion_fields(part: Dictionary) -> void:
 	if str(part.parent).is_empty(): return
 	section("关节与摆动")
@@ -200,6 +372,15 @@ func motion_fields(part: Dictionary) -> void:
 			app.edit("设置关节最大角度", func() -> void: part.rotation_limit[1] = maxf(value, float(limits[0]))))
 	var spring: Dictionary = part.get("spring", {})
 	if part.get("physics_pinned", false): return
+	if part.get("kind", "part") != "joint":
+		var presets := OptionButton.new()
+		for option in ["柔性预设…", "长尾 / 旗帜", "猫耳", "围巾"]: presets.add_item(option)
+		presets.item_selected.connect(func(index: int) -> void:
+			if index == 0: return
+			var preset: Dictionary = Bending.spring_preset(["", "tail", "ear", "scarf"][index])
+			app.edit("应用柔性摆动预设", func() -> void: part.spring = preset)
+			app.rebuild_inspector.call_deferred())
+		app.inspector.add_child(presets)
 	app.check_field(app.inspector, "弹簧摆动", spring.get("enabled", false), func(value: bool) -> void:
 		app.edit("设置弹簧摆动", func() -> void:
 			part.spring = spring
@@ -207,8 +388,8 @@ func motion_fields(part: Dictionary) -> void:
 		app.rebuild_inspector.call_deferred())
 	if not spring.get("enabled", false): return
 	if part.get("kind", "part") != "joint":
-		var bend: CheckBox = app.check_field(app.inspector, "局部胶合与弯曲", spring.get("bend", false), func(value: bool) -> void:
-			app.edit("设置局部胶合", func() -> void:
+		var bend: CheckBox = app.check_field(app.inspector, "局部物理弯曲", spring.get("bend", false), func(value: bool) -> void:
+			app.edit("设置局部弯曲", func() -> void:
 				part.spring.bend = value
 				if value:
 					if not part.spring.has("axis_angle"): part.spring.axis_angle = 90
@@ -218,8 +399,13 @@ func motion_fields(part: Dictionary) -> void:
 		if spring.get("bend", false):
 			app.number_field(app.inspector, "弯曲方向 / °", spring.get("axis_angle", 90), -180, 180, 1, func(value: float) -> void:
 				app.edit("修改弯曲方向", func() -> void: part.spring.axis_angle = value))
-			app.number_field(app.inspector, "胶合长度 / px", spring.get("pin", 3), 0, 512, 0.5, func(value: float) -> void:
-				app.edit("修改胶合长度", func() -> void: part.spring.pin = value))
+			app.number_field(app.inspector, "根部固定长度 / px", spring.get("pin", 3), 0, 512, 0.5, func(value: float) -> void:
+				app.edit("修改根部固定长度", func() -> void: part.spring.pin = value))
+			app.number_field(app.inspector, "柔性链节数", spring.get("segments", 1), 1, 8, 1, func(value: float) -> void:
+				app.set_section_count(part, int(value)))
+			app.number_field(app.inspector, "末端延迟 / %", 100.0 * float(spring.get("lag", 0.55)), 0, 100, 1, func(value: float) -> void:
+				app.edit("修改末端延迟", func() -> void: part.spring.lag = value * 0.01))
+			app.action_row(app.inspector, "在画布编辑物理分段", "bone", func() -> void: app.show_physics_sections(part))
 	for entry in [["limit", "最大摆幅 / °", 28, 1, 90], ["stiffness", "刚度", 48, 8, 180], ["damping", "阻尼", 8, 1, 40]]:
 		var setting := str(entry[0])
 		app.number_field(app.inspector, entry[1], spring.get(setting, entry[2]), entry[3], entry[4], 1, func(value: float) -> void:
@@ -278,8 +464,7 @@ func pixel_inspector(p: Dictionary) -> void:
 	app.inspector.add_child(tools)
 	for id in ["pencil", "eraser", "fill", "picker"]:
 		var b: Button = app.tool_button(tools, id, {"pencil": "铅笔", "eraser": "橡皮", "fill": "填充", "picker": "取色"}[id], func() -> void:
-			app.pixel.tool = id
-			render())
+			app.pixel.set_tool(id))
 		b.toggle_mode = true
 		b.button_pressed = app.pixel.tool == id
 		b.custom_minimum_size = Vector2(32, 30)
@@ -374,10 +559,15 @@ func desktop_inspector() -> void:
 		app.edit("修改置顶", func() -> void: app.doc.model.desktop.always_on_top = v))
 	app.check_field(app.inspector, "自由漫游", bool(app.doc.model.desktop.wander), func(v: bool) -> void:
 		app.edit("修改漫游", func() -> void: app.doc.model.desktop.wander = v))
+	var typing = app.doc.model.modules.get(DesktopStates.TYPING_MODULE)
+	if typing is Dictionary:
+		app.check_field(app.inspector, "键盘互动", bool(typing.get("enabled", true)), func(v: bool) -> void:
+			app.edit("修改键盘互动", func() -> void: typing.enabled = v))
 	app.gap(app.inspector, 4)
 	app.desktop_start_button = app.action_row(app.inspector, "启动独立桌宠", "play", app.launch_desktop)
 	app.desktop_stop_button = app.action_row(app.inspector, "停止试演", "pause", app.stop_desktop)
 	app.update_desktop_buttons()
+	app.action_row(app.inspector, "桌宠配置", "keys", app.show_desktop_profiles)
 	app.action_row(app.inspector, "控制绑定", "keys", app.show_controls)
 	app.action_row(app.inspector, "状态与动作", "key", app.show_desktop_states)
 	app.action_row(app.inspector, "特效快捷键", "keys", app.show_desktop_effects)

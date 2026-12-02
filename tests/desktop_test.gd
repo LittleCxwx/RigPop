@@ -78,9 +78,16 @@ func run() -> void:
 	press.pressed = true
 	pet._input(press)
 	var anchor: Vector2 = Vector2(root.position) + pet.view.position
-	var start_scale: int = int(pet.view.scale.x)
+	var start_scale: float = pet.view.scale.x
+	var start_size: Vector2i = pet.canvas_size()
+	pet.resize_from_pointer(pet.right_origin - Vector2i(0, 6))
+	check(is_equal_approx(pet.view.scale.x, start_scale) and not pet.resizing, "small pointer drift stays within the right-click threshold")
+	pet.resize_from_pointer(pet.right_origin - Vector2i(0, 12))
+	var fine_scale: float = pet.view.scale.x
+	check(fine_scale > start_scale and fine_scale < start_scale + 0.15 and pet.resizing, "a short upward drag makes a small fractional adjustment")
+	check(pet.canvas_size() == start_size, "fine drag reuses the existing canvas")
 	pet.resize_from_pointer(pet.right_origin - Vector2i(0, 60))
-	check(int(pet.view.scale.x) == mini(8, start_scale + 2) and pet.resizing, "right upward drag enlarges by integer pixel scale")
+	check(pet.view.scale.x > fine_scale and pet.view.scale.x < start_scale + 1.0, "longer upward drag enlarges gradually")
 	check((Vector2(root.position) + pet.view.position).is_equal_approx(anchor), "resizing preserves character world anchor")
 	pet.resize_from_pointer(pet.right_origin - Vector2i(0, 900))
 	check(int(pet.view.scale.x) == 8, "resize clamps maximum scale")
@@ -88,15 +95,21 @@ func run() -> void:
 	for point in pet.artwork_points():
 		art_fits = art_fits and Rect2(Vector2.ZERO, root.size).has_point(pet.view.position + point)
 	check(art_fits, "enlarged artwork remains inside native window")
-	press.pressed = false
-	pet._input(press)
+	pet.finish_right(pet.right_origin - Vector2i(0, 900))
 	check(not pet.menu.visible and not pet.right_pending and pet.actions.active.is_empty(), "right resize releases without opening menu or triggering action")
 	press.pressed = true
 	pet._input(press)
 	pet.resize_from_pointer(pet.right_origin + Vector2i(0, 900))
 	check(int(pet.view.scale.x) == 1, "right downward drag shrinks to minimum pixel scale")
-	press.pressed = false
+	pet.finish_right(pet.right_origin + Vector2i(0, 900))
+	pet.view.scale = Vector2.ONE * 4
+	pet.fit_window()
 	pet._input(press)
+	pet.resize_from_pointer(pet.right_origin - Vector2i(0, 100))
+	pet.finish_right(pet.right_origin + Vector2i(0, 30))
+	check(pet.view.scale.x > 3.0 and pet.view.scale.x < 4.0 and not pet.menu.visible,
+		"releasing after reversing keeps the final fractional size")
+	check((Vector2(root.position) + pet.view.position).is_equal_approx(anchor), "final canvas fit preserves the desktop anchor")
 	pet.view.scale = Vector2.ONE * 4
 	pet.fit_window()
 	pet.router.feed("A", true, pet.elapsed)

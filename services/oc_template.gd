@@ -1,6 +1,8 @@
 extends RefCounted
 
 const Character = preload("res://core/character.gd")
+const ArtMesh = preload("res://core/art_mesh.gd")
+const Bending = preload("res://core/accessory_glue.gd")
 const Store = preload("res://services/project_store.gd")
 const Presets = preload("res://core/presets.gd")
 const Rig = preload("res://core/rig.gd")
@@ -52,15 +54,25 @@ static func make() -> RefCounted:
 			'<ellipse cx="%d" cy="96" rx="5.5" ry="3.8" fill="%s" stroke="%s" stroke-width="2"/>' % [ankle.x + sign_x * 2, PAPER, INK])
 	add_layer(doc, anchors, "tail", "body", Vector2i(55, 60), Rect2i(51, 40, 41, 34), 0,
 		path("M55 59C66 71 79 62 78 48C78 43 85 43 86 48C91 68 69 81 54 65Z", "#ad90d8"), false)
+	add_layer(doc, anchors, "ear_l", "head", Vector2i(39, 11), Rect2i(28, -12, 20, 28), 14,
+		path("M33 13Q29 0 31 -9Q42 -5 46 12Z", PAPER) +
+		'<path d="M34 7L33-4Q39-1 42 8Z" fill="#e4a9bf"/>', false)
+	add_layer(doc, anchors, "ear_r", "head", Vector2i(61, 11), Rect2i(52, -12, 20, 28), 14,
+		path("M54 12Q58 -5 69 -9Q71 0 67 13Z", PAPER) +
+		'<path d="M58 8Q61-1 67-4L66 7Z" fill="#e4a9bf"/>', false)
 	add_layer(doc, anchors, "shirt", "body", Vector2i(50, 54), Rect2i(35, 38, 30, 29), 6,
 		path("M45 41Q50 47 55 41L62 45L62 50L57 51L56 63H44L43 51L38 50L38 45Z", "#9779ce") +
 		'<path d="M50 47v15m3-9h2" stroke="#655493" stroke-width="1.2" stroke-linecap="round"/>', false)
 	add_layer(doc, anchors, "hair", "head", Vector2i(50, 15), Rect2i(31, 1, 38, 26), 17,
 		path("M33 19C33 8 41 3 51 3C62 3 68 10 66 22C63 21 58 17 56 13C53 17 47 20 42 21L43 16Q39 20 33 23Z", "#d9d4e3"), false)
-	add_layer(doc, anchors, "scarf", "body", Vector2i(50, 41), Rect2i(38, 34, 24, 13), 12,
-		path("M42 36Q50 41 58 36L60 41Q54 47 46 45L40 41Z", "#e5a494"), false)
-	add_layer(doc, anchors, "scarf_tail", "scarf", Vector2i(55, 42), Rect2i(49, 38, 25, 29), 11,
-		path("M53 40Q57 39 59 41Q62 49 71 58L66 63Q57 57 51 44Z", "#e5a494"))
+	add_layer(doc, anchors, "scarf", "body", Vector2i(53, 42), Rect2i(38, 34, 36, 32), 12,
+		path("M42 36Q50 41 58 36L60 41Q62 49 71 58L66 63Q57 57 52 45Q45 47 40 41Z", "#e5a494"), false)
+	var scarf := Character.find_part(model, "scarf")
+	var body := Character.find_part(model, "body")
+	scarf.mesh = ArtMesh.create(8, 8)
+	scarf.mesh.target = body.id
+	scarf.mesh.pins = ArtMesh.overlap(scarf, body, doc.images[scarf.asset], doc.images[body.asset],
+		Character.transforms(model, {}, 0))
 
 	for preset in ["idle", "walk", "run", "wave", "jump", "tail_wag"]:
 		var clip := Presets.apply(Presets.build(preset, Rig.BIPED), model)
@@ -76,16 +88,26 @@ static func make() -> RefCounted:
 		if part.id.begins_with("shin_") or part.id.begins_with("forearm_"):
 			part.lock_bone_length = true
 			part.rotation_limit = [-105, 105]
-		if part.id in ["scarf", "face", "eye_l", "eye_r"]:
+		if part.id in ["face", "eye_l", "eye_r"]:
 			part.physics_pinned = true
-		if part.id in ["scarf_tail", "face", "eye_l", "eye_r"]:
+		if part.id in ["scarf", "face", "eye_l", "eye_r", "ear_l", "ear_r"]:
 			part.inherit_visibility = true
-		if part.id == "scarf_tail":
-			part.spring = {"enabled": true, "bend": true, "axis_angle": 49, "pin": 3, "limit": 44,
-				"stiffness": 74, "damping": 8, "weight": 1}
+		if part.id == "scarf":
+			part.spring = Bending.spring_preset("scarf")
+			part.spring.sections = Bending.sections_for(part.spring, 4)
 		if part.id == "tail":
-			part.spring = {"enabled": true, "bend": true, "axis_angle": -14, "pin": 4, "limit": 38,
-				"stiffness": 67, "damping": 8.5, "weight": 1}
+			part.spring = Bending.spring_preset("tail")
+			part.spring.sections = Bending.sections_for(part.spring, 4)
+			part.mesh = ArtMesh.for_image(doc.images[part.asset], 12)
+		if part.id in ["ear_l", "ear_r"]:
+			part.spring = Bending.spring_preset("ear")
+			part.spring.axis_angle = -106 if part.id == "ear_l" else -74
+			part.spring.sections = Bending.sections_for(part.spring, 3)
+			var head := Character.find_part(model, "head")
+			part.mesh = ArtMesh.for_image(doc.images[part.asset], 10)
+			part.mesh.target = head.id
+			part.mesh.pins = ArtMesh.root_overlap(part, head, doc.images[part.asset], doc.images[head.asset],
+				Character.transforms(model, {}, 0))
 		if part.id == "hair":
 			part.spring = {"enabled": true, "bend": true, "axis_angle": 90, "pin": 7, "limit": 24,
 				"stiffness": 57, "damping": 10, "weight": 0.72}

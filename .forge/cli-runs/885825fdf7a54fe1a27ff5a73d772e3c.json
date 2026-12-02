@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 2,
+  "provider": "openai",
+  "kind": "image",
+  "route": "codex-cli",
+  "requestedModel": "codex-image_gen",
+  "options": {
+    "tool": "image_gen"
+  },
+  "promptSha256": "fdaa66ca1e00aa41d544a23b6b024e8aaf0ca6cf8470044dd97fc4ca5157b726",
+  "fingerprint": "2bd39dc237ec66e2322fc3cba58f04f5031d7b9db68415f3e1521a0a7dc25b24",
+  "estimate": {
+    "usd": 0.0,
+    "currency": "USD",
+    "pricesVersion": "2026-10-06",
+    "items": [],
+    "basis": "subscription quota call: no per-call USD price; counted by call caps"
+  },
+  "consent": {
+    "provider": "openai",
+    "model": "codex-image_gen",
+    "calls": 1,
+    "estimateUsd": 0.0,
+    "route": "codex-cli",
+    "quota": true,
+    "account": "the user's own Codex sign-in (ChatGPT)",
+    "note": "uses the subscription quota of that sign-in, never API credit"
+  },
+  "artSource": "host_image",
+  "execution": "execute",
+  "status": "submit_unknown",
+  "outputDir": "../../tools/art/sources/furry-yuzu/generated-master",
+  "receipt": {
+    "startedAt": "2026-11-23T03:33:19.382Z",
+    "submittedAt": "2026-11-23T03:33:19.385Z",
+    "completedAt": "2026-11-23T03:38:19.634Z",
+    "wallMs": 300253,
+    "providerMs": 300375,
+    "attempt": 1,
+    "purpose": "route_media image",
+    "toolVersion": "cli_media/0.4.0",
+    "outcomeCode": "TIMEOUT"
+  },
+  "ledger": {
+    "projectDir": "../..",
+    "reservationId": "9d1775026549480a86fa020a3d3a972e",
+    "status": "unknown"
+  },
+  "cliRun": {
+    "tool": "codex",
+    "runId": "885825fdf7a54fe1a27ff5a73d772e3c",
+    "cwd": "<tmp>/forge-cli-885825fdf7a5-8e5aca14",
+    "startedAt": "2026-11-23T03:33:19.382Z",
+    "version": "0.158.0",
+    "versionText": "codex-cli 0.158.0",
+    "recipe": "codex-exec-imagegen/1",
+    "home": "CODEX_HOME",
+    "verifiedBefore": false,
+    "threadId": "01a20677-1f2d-73e3-b5ed-c360b386229d"
+  },
+  "error": {
+    "code": "TIMEOUT",
+    "message": "the CLI did not finish within --timeout; it was stopped"
+  },
+  "errorType": "CliMediaError"
+}

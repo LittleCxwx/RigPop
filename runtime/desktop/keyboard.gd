@@ -18,9 +18,16 @@ var pressed := {}
 var suspended := true
 var native_events := false
 var keys_by_code := {}
+var typing := false
+var focus_only := false
+var desk_keys := PackedStringArray()
 
-func configure(window_handle: int, bindings: Array) -> void:
+func configure(window_handle: int, bindings: Array, typing_enabled: bool = false, focused: bool = false,
+		layout_keys: PackedStringArray = PackedStringArray()) -> void:
 	handle = window_handle
+	typing = typing_enabled
+	focus_only = focused
+	desk_keys = layout_keys
 	watched.clear()
 	keys_by_code.clear()
 	if Windows.available():
@@ -37,13 +44,21 @@ func configure(window_handle: int, bindings: Array) -> void:
 func reset() -> void:
 	pressed.clear()
 	suspended = true
-	native_events = Windows.watch_keys(handle, not watched.is_empty()) and not watched.is_empty()
+	var enabled := typing or not watched.is_empty()
+	native_events = Windows.watch_keys(handle, enabled, typing, focus_only) and enabled
 	if native_events:
 		for key in keys_by_code: Windows.watch_key(handle, key)
+		for i in desk_keys.size(): Windows.watch_desk_key(handle, to_virtual_key(OS.find_keycode_from_string(desk_keys[i])), i)
 
 func stop() -> void:
 	Windows.watch_keys(handle, false)
 	native_events = false
+
+func typing_activity() -> int:
+	return Windows.typing_activity(handle) if native_events and typing else 0
+
+func desk_key_pulses() -> int:
+	return Windows.desk_key_pulses(handle) if native_events and not desk_keys.is_empty() else 0
 
 func poll(router: RefCounted, now: float, accept_input: bool = true, since: float = -INF) -> Array[String]:
 	var commands: Array[String] = []

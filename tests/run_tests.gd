@@ -1,6 +1,9 @@
 extends SceneTree
 
 const Character = preload("res://core/character.gd")
+const ArtMesh = preload("res://core/art_mesh.gd")
+const View = preload("res://runtime/shared/character_view.gd")
+const PetProjectImport = preload("res://services/pet_project_import.gd")
 const Templates = preload("res://services/templates.gd")
 const Store = preload("res://services/project_store.gd")
 const History = preload("res://core/history.gd")
@@ -11,6 +14,9 @@ const DesktopStates = preload("res://core/desktop_states.gd")
 const Glue = preload("res://core/accessory_glue.gd")
 const IconImport = preload("res://services/icon_import.gd")
 const SecondaryMotion = preload("res://runtime/shared/secondary_motion.gd")
+const Typing = preload("res://runtime/desktop/typing_activity.gd")
+const Profiles = preload("res://core/desktop_profiles.gd")
+const Workstation = preload("res://runtime/desktop/workstation.gd")
 var passed := 0
 var failures: Array[String] = []
 var report := {}
@@ -27,16 +33,83 @@ func expect(condition: bool, message: String) -> void:
 		failures.append(message)
 		push_error("FAIL " + message)
 
-func check_glued_accessories(model: Dictionary) -> void:
+func check_character_library(app: Control) -> void:
+	app.data_root = output.path_join("user-library")
+	app.legacy_data_root = output.path_join("legacy-library")
+	app.recent_paths.clear()
+	app.new_character("oc")
+	var picker: OptionButton = app.library_picker
+	expect(picker.item_count == 3 and picker.get_selected_metadata() == &"oc"
+		and picker.get_item_metadata(2) == &"typing_cat", "clean character library starts with the stick figure and typing cat")
+
+	var old_project := Templates.make("traveler")
+	var old_directory: String = app.legacy_data_root.path_join("traveler")
+	var old_path := old_directory.path_join("character.rigpop.json")
+	expect(old_project.save_to(old_directory).is_empty(), "legacy character fixture saved")
+	app.refresh_library()
+	picker.item_selected.emit(4)
+	expect(app.doc.path == old_directory and picker.get_item_metadata(1) == &"oc",
+		"opening a legacy project keeps the stick figure in the library")
+	picker.item_selected.emit(1)
+	expect(app.doc.path.is_empty() and picker.get_selected_metadata() == &"oc", "switching back creates a fresh stick figure")
+
+	app.edit("rename", func() -> void: app.doc.model.name = "我的火柴人")
+	picker.item_selected.emit(2)
+	expect(app.confirm.visible and app.doc.model.name == "我的火柴人", "switching away from edited artwork asks before discarding")
+	app.confirm._cancel_pressed()
+	app.save_project()
+	var saved_path: String = app.doc.path.path_join("character.rigpop.json")
+	expect(app.doc.path.get_base_dir() == app.data_root and FileAccess.file_exists(saved_path),
+		"the first save stores the project in the current user's library")
+	picker.item_selected.emit(2)
+	expect(app.doc.model.name == "敲键猫 · 柚柚", "the typing cat opens without modifying saved artwork")
+	app.recent_paths.clear()
+	app.read_recent(app.data_root)
+	app.refresh_library()
+	expect(not app.recent_paths.is_empty() and app.recent_paths[0] == saved_path, "local recent projects survive being read back from disk")
+	picker.item_selected.emit(4)
+	expect(app.doc.model.name == "我的火柴人" and app.doc.path == saved_path.get_base_dir(),
+		"personal projects reopen separately from both templates")
+
+func check_glued_accessories(doc: RefCounted) -> void:
+	var model: Dictionary = doc.model
 	var scarf := Character.find_part(model, "scarf")
-	var ribbon := Character.find_part(model, "scarf_tail")
+	var body := Character.find_part(model, "body")
 	var eye := Character.find_part(model, "eye_l")
-	expect(ribbon.parent == scarf.id and eye.parent == "face" and Character.find_part(model, "face").parent == "head",
-		"ribbon and eyes use the intended parent chain")
-	expect(not Character.visible_with_parent(model, ribbon, {}, 0), "ribbon is hidden when parent scarf is hidden")
+	expect(Character.find_part(model, "scarf_tail").is_empty() and scarf.mesh.target == "body"
+		and not scarf.mesh.pins.is_empty(), "one scarf texture has real overlap bindings to the torso")
+	expect(eye.parent == "face" and Character.find_part(model, "face").parent == "head", "eyes follow the face and head chain")
 	var rest := Character.transforms(model, {}, 0)
 	var pinned := Character.transforms(model, {}, 0, {}, 0, [], {"scarf": 35, "eye_l": 22})
-	expect(rest.scarf.is_equal_approx(pinned.scarf) and rest.eye_l.is_equal_approx(pinned.eye_l), "rigid glue ignores local physics offsets")
+	expect(rest.eye_l.is_equal_approx(pinned.eye_l), "rigid face layers ignore local physics offsets")
+	var view := View.new()
+	view.model = model
+	view.textures = doc.textures
+	view.action_id = ""
+	view.pose_transforms()
+	var flat: PackedVector2Array = view.mesh_points.scarf
+	view.secondary.angles["scarf"] = 35
+	var transforms := view.pose_transforms()
+	var flexed: PackedVector2Array = view.mesh_points.scarf
+	var anchors_follow := true
+	for key in scarf.mesh.pins:
+		var anchor := ArtMesh.vector(scarf.mesh.pins[key]) * Vector2(doc.images[body.asset].get_size()) - Character.vec(body.pivot)
+		var actual: Vector2 = transforms.scarf * flexed[int(key)]
+		anchors_follow = anchors_follow and actual.is_equal_approx(transforms.body * anchor)
+	expect(anchors_follow and flexed[-1].distance_to(flat[-1]) > 2.0, "glued vertices stay on the torso while the free scarf tip bends")
+	var paint_mesh: Dictionary = scarf.mesh.duplicate(true)
+	var pin: String = paint_mesh.pins.keys()[0]
+	var center: Vector2 = flat[int(pin)]
+	expect(ArtMesh.paint_glue(paint_mesh, flat, center, 4.0, -0.65)
+		and is_equal_approx(ArtMesh.glue_weight(paint_mesh, pin), 0.35), "eraser decreases glue weight locally")
+	expect(ArtMesh.paint_glue(paint_mesh, flat, center, 4.0, 0.25)
+		and is_equal_approx(ArtMesh.glue_weight(paint_mesh, pin), 0.6) and ArtMesh.valid(paint_mesh),
+		"glue brush accumulates a valid per-vertex weight")
+	view.free()
+	var mesh := ArtMesh.create(2, 2)
+	ArtMesh.move_vertex(mesh, 4, Vector2(3, 3))
+	var moved := ArtMesh.vector(mesh.offsets["4"])
+	expect(moved.length() > 0 and moved.x < 0.5 and moved.y < 0.5, "vertex edits clamp before the adjacent triangles collapse")
 	var blink := Character.find_action(model, "blink")
 	var eyes := Character.action("test", "Test", 2)
 	Character.set_key(eyes, "head", 0, {"rotation": 15})
@@ -63,8 +136,8 @@ func check_glued_accessories(model: Dictionary) -> void:
 		"child attached to a soft parent follows its curved attachment point")
 	var physics := SecondaryMotion.new()
 	var jump := Character.find_action(model, "jump")
-	var peaks := {"tail": 0.0, "scarf_tail": 0.0}
-	var landing := {"tail": 0.0, "scarf_tail": 0.0}
+	var peaks := {"tail": 0.0, "scarf": 0.0}
+	var landing := {"tail": 0.0, "scarf": 0.0}
 	for i in 84:
 		var sample := minf(15.0, float(i) * 16.0 / 60.0)
 		physics.advance(model, 1.0 / 60.0, Vector2.ZERO, 0.0, 1.0, Character.transforms(model, jump, sample))
@@ -72,9 +145,139 @@ func check_glued_accessories(model: Dictionary) -> void:
 			var angle := absf(float(physics.angles.get(id, 0)))
 			peaks[id] = maxf(peaks[id], angle)
 			if sample >= 10: landing[id] = maxf(landing[id], angle)
-	expect(peaks.tail > 12 and peaks.scarf_tail > 12 and landing.tail > 8 and landing.scarf_tail > 8,
-		"scarf ribbon and tail react to jump and landing acceleration")
-	expect(not physics.angles.has("scarf") and not physics.angles.has("eye_l"), "fixed layers do not accumulate spring motion")
+	expect(peaks.tail > 12 and peaks.scarf > 12 and landing.tail > 8 and landing.scarf > 8,
+		"scarf and tail react to jump and landing acceleration")
+	expect(not physics.angles.has("eye_l"), "fixed layers do not accumulate spring motion")
+
+func check_pixel_mesh() -> void:
+	var image := Image.create_empty(16, 8, false, Image.FORMAT_RGBA8)
+	image.fill_rect(Rect2i(0, 0, 4, 8), Color.WHITE)
+	image.fill_rect(Rect2i(12, 0, 4, 8), Color.WHITE)
+	var mesh := ArtMesh.for_image(image, 8)
+	var layout := ArtMesh.grid(mesh)
+	var coverage := ArtMesh.coverage(image, mesh)
+	expect(mesh.columns == 8 and mesh.rows == 4, "mesh density follows the image aspect ratio")
+	expect(coverage.indices.size() == layout.triangles.size() / 2, "transparent columns have no drawing triangles")
+	var edges := ArtMesh.outline_edges(image, mesh, coverage.indices)
+	var connects_transparent := false
+	for edge in edges:
+		var a: Vector2 = layout.uv[edge[0]]
+		var b: Vector2 = layout.uv[edge[1]]
+		var midpoint := a.lerp(b, (float(edge[2]) + float(edge[3])) * 0.5)
+		connects_transparent = connects_transparent or midpoint.x > 0.25 and midpoint.x < 0.75
+	expect(not connects_transparent, "mesh edges leave transparent gaps open")
+	ArtMesh.move_vertex(mesh, 0, Vector2(-0.08, 0), Vector2(image.get_size()))
+	expect(is_equal_approx(float(mesh.offsets["0"][0]) * image.get_width(), -1.0),
+		"strict pixel grid rounds vertex offsets to whole source pixels")
+
+func check_flexible_chain(model: Dictionary) -> void:
+	var motion := SecondaryMotion.new()
+	var anchors := Character.transforms(model, {}, 0)
+	var part := Character.find_part(model, "tail")
+	var rect := Rect2(-Character.vec(part.pivot), Vector2(41, 34))
+	var s_curve := false
+	for tick in 220:
+		var point := Vector2(sin(tick / 60.0 * 10.0) * 32.0, 0.0)
+		motion.advance(model, 1.0 / 60.0, point, 0.0, 1.0, anchors)
+		var chain: PackedFloat32Array = motion.chain_angles.get("tail", PackedFloat32Array())
+		var bend := Glue.profile(rect, part.spring.axis_angle, part.spring.pin, 0.0, chain)
+		var left_turn := false
+		var right_turn := false
+		for span in bend.get("chain", []):
+			left_turn = left_turn or span.curvature < -0.005
+			right_turn = right_turn or span.curvature > 0.005
+		s_curve = s_curve or (left_turn and right_turn)
+	expect(s_curve, "inertia creates opposite curvatures on the same flexible tail")
+	var ear := Character.find_part(model, "ear_l")
+	expect(ear.parent == "head" and not ear.visible and motion.chain_angles.ear_l.size() == 3,
+		"optional ears use a short flexible chain attached to the head")
+
+func check_physics_sections(doc: RefCounted) -> void:
+	var part := Character.find_part(doc.model, "tail")
+	var sections := Glue.sections_for(part.spring, 4)
+	sections[1].end = 0.58
+	sections[1].turn = 24.0
+	var rect := Rect2(0.0, -4.0, 40.0, 8.0)
+	var bend := Glue.profile(rect, 0.0, 4.0, 0.0, PackedFloat32Array(), sections)
+	var joint := Vector2(4.0 + float(bend.chain[1].end), 0.0)
+	var near_left := Glue.deform(joint - Vector2(0.001, 0), bend)
+	var near_right := Glue.deform(joint + Vector2(0.001, 0), bend)
+	expect(bend.chain.size() == 4 and near_left.distance_to(near_right) < 0.004
+		and Glue.deform(Vector2(9.0, 0.0), bend) == Vector2(9.0, 0.0)
+		and Glue.deform(Vector2(39.0, 0.0), bend).y > 3.0,
+		"rotating a section moves subsequent sections continuously and leaves upstream artwork in place")
+	var resized := Glue.sections_for({"sections": sections}, 3)
+	expect(Character.valid_sections(resized, 3) and is_equal_approx(float(resized[0].turn) + float(resized[1].turn) + float(resized[2].turn), 24.0),
+		"changing the section count preserves the total authored bend")
+	var ear := Character.find_part(doc.model, "ear_l")
+	var head := Character.find_part(doc.model, "head")
+	var axis := Vector2.RIGHT.rotated(deg_to_rad(ear.spring.axis_angle))
+	var neutral := ArtMesh.vertices(ear, doc.images[ear.asset].get_size())
+	var root_only: bool = not ear.mesh.pins.is_empty()
+	for key in ear.mesh.pins:
+		root_only = root_only and neutral[int(key)].dot(axis) < 5.5
+	var view := View.new()
+	view.model = doc.model
+	view.textures = doc.textures
+	view.action_id = ""
+	view.preview_part = ear.id
+	view.preview_offset = Vector2(7, -8)
+	var transforms := view.pose_transforms()
+	var anchors_match := true
+	for key in ear.mesh.pins:
+		var uv := ArtMesh.vector(ear.mesh.pins[key])
+		var anchor := uv * Vector2(doc.images[head.asset].get_size()) - Character.vec(head.pivot)
+		var actual: Vector2 = transforms[ear.id] * view.mesh_points[ear.id][int(key)]
+		anchors_match = anchors_match and actual.is_equal_approx(transforms[head.id] * anchor)
+	view.free()
+	expect(ear.mesh.target == "head" and root_only and anchors_match and ear.mesh.pins.size() < neutral.size(),
+		"template ear binds only its overlapping root and stays attached while the ear moves")
+
+func check_editable_topology() -> void:
+	var mesh := ArtMesh.create(2, 2)
+	mesh.offsets["4"] = [0.03, 0.0]
+	mesh.fixed = {"4": true}
+	var part := {"mesh": mesh, "pivot": [0.0, 0.0]}
+	var size := Vector2(32, 32)
+	var sample_uv := Vector2(0.30, 0.16)
+	var before := ArtMesh.sample(mesh, ArtMesh.vertices(part, size), sample_uv)
+	var index := ArtMesh.add_vertex(mesh, sample_uv)
+	expect(index == 9 and ArtMesh.valid(mesh) and ArtMesh.vertices(part, size)[index].is_equal_approx(before),
+		"splitting a face preserves its existing deformation")
+	var bend := Glue.profile(Rect2(0, 0, 32, 32), 0.0, 2.0, 25.0)
+	expect(ArtMesh.vertices(part, size, bend)[4].is_equal_approx(ArtMesh.vertices(part, size)[4]),
+		"a fixed vertex stays in place while other vertices bend")
+	expect(ArtMesh.remove_vertex(mesh, index) and ArtMesh.remove_vertex(mesh, 1) and ArtMesh.valid(mesh)
+		and ArtMesh.fixed_vertex(mesh, 3) and mesh.offsets.has("3"), "deleting a vertex fills the cavity and remaps existing edits")
+	var shared_edge := ArtMesh.create(2, 2)
+	expect(ArtMesh.add_vertex(shared_edge, Vector2(0.25, 0.25)) == 9 and ArtMesh.valid(shared_edge)
+		and ArtMesh.grid(shared_edge).triangles.size() == 30, "inserting on a shared edge splits both adjacent triangles")
+
+func check_rotation_center() -> void:
+	var model := Character.empty("Pivot")
+	var parent := Character.part("frame", "Frame", "", [27, -12], [0, 0], 0)
+	parent.rotation = -42.0
+	var part := Character.part("limb", "Limb", "frame", [8, 2], [0, 0], 1)
+	part.rotation_pivot = [3.0, 5.0]
+	part.rotation_anchor = [4.0, 5.0]
+	model.parts = [parent, part]
+	var clip := Character.action("turn", "Turn", 9)
+	clip.loop = false
+	clip.interpolation = "linear"
+	Character.set_key(clip, "limb", 0, {"rotation": 0})
+	Character.set_key(clip, "limb", 8, {"rotation": 113})
+	model.actions = [clip]
+	model.bindings = []
+	var local := Character.rotation_pivot(part)
+	var anchor: Vector2 = Character.transforms(model, clip, 0.0).limb * local
+	var stopped := true
+	for time in [2.0, 4.0, 6.0, 8.0]:
+		var current: Vector2 = Character.transforms(model, clip, time).limb * local
+		stopped = stopped and current.is_equal_approx(anchor)
+	expect(stopped and Character.validate(model).is_empty(), "interpolated rotation keeps a custom pivot fixed under a rotated parent")
+	var neutral: Transform2D = Character.transforms(model, {}, 0).limb
+	expect(Character.reparent(model, "limb", "") and Character.transforms(model, {}, 0).limb.is_equal_approx(neutral),
+		"reparenting preserves the bind pose of a part with a custom pivot")
 
 func check_effect_parameters(model: Dictionary) -> void:
 	var pose := Character.transforms(model, {}, 0)
@@ -109,14 +312,85 @@ func check_effect_parameters(model: Dictionary) -> void:
 	expect(readback.offset == [42, -23] and readback.pattern == "burst" and readback.density == 9
 		and readback.color == "16a7cf" and readback.placement == "fixed", "custom shortcut parameters survive runtime loading")
 
+func check_typing_pet() -> void:
+	var cat := Templates.make("typing_cat")
+	expect(Character.validate(cat.model).is_empty(), "typing cat is an editable character template")
+	var activity := Typing.new()
+	activity.configure(cat.model)
+	expect(activity.clip.get("id") == "think", "typing cat starts in its thinking pose")
+	activity.advance(0.01, Typing.STRUCK | Typing.RELEASED)
+	expect(activity.clip.id == "type_left" and activity.striking, "a tap between frames starts a left paw strike")
+	activity.advance(0.03, Typing.STRUCK | Typing.HELD)
+	expect(activity.clip.id == "type_left" and activity.clock > 0.0, "rapid typing does not reset the current strike")
+	activity.advance(0.17, Typing.HELD)
+	expect(activity.clip.id == "type_right" and activity.striking, "queued strikes alternate paws after contact completes")
+	activity.advance(4.0, Typing.HELD)
+	expect(activity.clip.id == "idle", "a held key leaves the paws poised without entering thought")
+	activity.advance(0.02, Typing.RELEASED)
+	activity.advance(2.99, 0)
+	expect(activity.clip.id == "idle", "paws stay poised until three seconds after release")
+	activity.advance(0.02, 0)
+	expect(activity.clip.id == "think", "three quiet seconds switch to thought")
+	activity.advance(0.01, Typing.STRUCK)
+	expect(activity.clip.id == "type_left", "typing resumes immediately from thought")
+
+func check_desktop_profiles(doc: RefCounted) -> void:
+	var layout := Profiles.parse_keys("q W E\nA S D")
+	expect(layout.error.is_empty() and layout.rows == [["Q", "W", "E"], ["A", "S", "D"]], "custom layout keeps rows and normalizes key names")
+	expect(not Profiles.parse_keys("W\nw").error.is_empty(), "custom layout rejects repeated keys")
+	expect(Profiles.parse_keys("Shift Tab Ctrl Alt").error.is_empty(), "custom layouts support modifiers and Tab")
+	var settings := {"active": 1, "items": [Profiles.profile("normal"), Profiles.profile("wasd"), Profiles.profile("tablet")]}
+	var model: Dictionary = doc.model.duplicate(true)
+	model.modules[Profiles.MODULE] = settings
+	expect(Profiles.read(model) == settings, "multiple configurations retain their hand bindings and default")
+	var desk := Workstation.new()
+	desk.setup(model, settings.items[1])
+	var board := desk.board
+	var rest := Character.transforms(model, {}, 0)
+	expect(board.size.x > absf(rest.hand_l.origin.x - rest.hand_r.origin.x), "keyboard is wider than the wrists")
+	for i in desk.keys.size():
+		desk.advance(0.24, 0, 1 << i, false, Vector2.ZERO)
+		desk.advance(0.07, 0, 0, false, Vector2.ZERO)
+		var lit: Array[int] = []
+		for key in desk.key_flash.size():
+			if desk.key_flash[key] > 0.0: lit.append(key)
+		var pose := Character.transforms(model, {}, 0)
+		desk.pose(model, pose)
+		expect(lit == [i] and pose == rest and desk.board == board,
+			"WASD lights %s with the character and keyboard still" % desk.labels[i])
+	desk.advance(0.3, 0, 1 << 24, false, Vector2.ZERO)
+	expect(desk.key_flash[0] > 0.0, "held key stays lit")
+	desk.advance(0.25, 0, 0, false, Vector2.ZERO)
+	expect(desk.key_flash[0] == 0.0, "released key stops glowing")
+	desk.advance(2.70, 0, 0, false, Vector2.ZERO)
+	expect(not desk.thinking(), "key layout keeps the character poised before the quiet threshold")
+	desk.advance(0.06, 0, 0, false, Vector2.ZERO)
+	expect(desk.thinking(), "key layout switches to thought after three seconds")
+	var tablet := Workstation.new()
+	tablet.setup(model, settings.items[2])
+	tablet.advance(0.1, 0, 0, true, Vector2(14, 5))
+	expect(tablet.marks.size() == 1 and not tablet.thinking(), "tablet records a visible stroke and wakes the drawing pose")
+
 func _run() -> void:
 	output = ProjectSettings.globalize_path("res://tests/output/run_%d" % Time.get_ticks_usec())
 	DirAccess.make_dir_recursive_absolute(output)
+	check_typing_pet()
+	var restricted := DesktopStates.state()
+	restricted.disabled_actions = ["wave", "jump_happy"]
+	expect(not DesktopStates.allows_action(restricted, "wave", "wave")
+		and not DesktopStates.allows_action(restricted, "jump", "jump_happy")
+		and DesktopStates.allows_action(restricted, "jump", "jump"), "state permissions check both requested and replacement actions")
 	var doc := Templates.make("traveler")
 	expect(Character.validate(doc.model).is_empty(), "human template valid")
 	var oc := Templates.make("oc")
+	check_desktop_profiles(oc)
 	expect(Character.validate(oc.model).is_empty(), "three-head OC template validates")
-	check_glued_accessories(oc.model)
+	check_glued_accessories(oc)
+	check_pixel_mesh()
+	check_flexible_chain(oc.model)
+	check_physics_sections(oc)
+	check_editable_topology()
+	check_rotation_center()
 	check_effect_parameters(oc.model)
 	var jump := Character.find_action(oc.model, "jump")
 	var rest := Character.transforms(oc.model, {}, 0)
@@ -279,10 +553,27 @@ func _run() -> void:
 	expect(FileAccess.file_exists(str(bundle.path).path_join("characters/%s/character.tscn" % doc.model.id)), "instantiable character scene exported")
 	var portable := Exporter.export_package(doc, output, "工程")
 	expect(portable.error.is_empty(), "editable project copy exported")
-	var pet := Exporter.export_package(doc, output, "桌宠")
+	var pet := Exporter.export_package(doc, output, "桌宠", null, [oc])
 	if not pet.error.is_empty(): print("PET_EXPORT_ERROR ", pet.error)
 	if FileAccess.file_exists("res://build/hosts/RigPopPet.exe"):
 		expect(pet.error.is_empty(), "desktop package exported with host")
+		var pet_folder: String = pet.path
+		var pet_manifest = JSON.parse_string(FileAccess.get_file_as_string(pet_folder.path_join("manifest.json")))
+		expect(pet_manifest is Dictionary and pet_manifest.get("characters", []).size() == 2
+			and FileAccess.file_exists(pet_folder.path_join("characters/%s/character.rigpop.json" % oc.model.id)),
+			"desktop bundle contains both independently loadable characters")
+		var imported := PetProjectImport.import_to(pet_folder.path_join("manifest.json"), output.path_join("import-library"))
+		expect(imported.error.is_empty() and imported.get("count") == 2, "desktop package imports both characters")
+		if imported.error.is_empty():
+			var loaded := Store.new()
+			var original := Store.new()
+			var original_error := original.open_file(pet_folder.path_join("character/character.rigpop.json"))
+			expect(loaded.open_file(imported.path).is_empty() and loaded.model.id != doc.model.id
+				and original_error.is_empty() and loaded.model.bindings == original.model.bindings
+				and loaded.model.actions == original.model.actions,
+				"imported primary is an independent editable project with its original actions and controls")
+			var group: String = imported.path.get_base_dir().get_base_dir()
+			expect(PetProjectImport.member_files(group).size() == 2, "the saved package group can recover both members for export")
 		report.pet_package = pet.path
 	else:
 		expect(not pet.error.is_empty(), "missing desktop host reported")
@@ -293,6 +584,7 @@ func _run() -> void:
 	expect(app.stage.view != null, "editor initialized")
 	var coordinates := TextServerManager.get_primary_interface().font_get_variation_coordinates(app.theme.default_font.get_rids()[0])
 	expect(int(coordinates.get(2003265652, 0)) == 500, "bundled variable font uses readable weight")
+	check_character_library(app)
 	app.new_character("empty")
 	expect(Character.validate(app.doc.model).is_empty(), "empty structure valid")
 	app.add_part()

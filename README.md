@@ -12,7 +12,7 @@ RigPop is an early-stage demo. The application interface is currently in Simplif
 ## Features
 
 - Create characters from individual body parts or complete sprite frames.
-- Start from a three-head-tall OC base with separate limbs and optional clothing and accessories, or choose an illustrated template.
+- Start from a three-head-tall stick figure with separate limbs and optional accessories, or create a typing cat.
 - Import layered PSD artwork with assembly preview, adjustable rig matching, original positions, and source preservation.
 - Edit pixels and palettes, import images, and slice regular sprite sheets.
 - Animate with position and rotation keyframes, texture changes, and layered tracks.
@@ -43,7 +43,7 @@ The automatically generated **Source code** archives contain the development pro
 Create a character from a template or import your own artwork, edit its parts and animations,
 then preview or export it from the workspace.
 
-Projects are saved next to the application in `portable_data/` by default.
+New projects are saved in the current Windows user's `%APPDATA%\Godot\app_userdata\RigPop\editor` folder. Open it using the folder icon in the character library. Projects from earlier versions remain accessible from their original location. Personal projects stay outside the Windows release package.
 Keep each project's JSON and PNG assets together when moving it to another computer.
 
 See the [user guide](docs/user_guide.md) for the editing and export workflows.

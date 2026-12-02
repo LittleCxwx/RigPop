@@ -77,7 +77,7 @@ func _run() -> void:
 		await click_part("head")
 		expect(app.doc.fingerprint() == fingerprint and app.history.undo_stack.is_empty(), "selection does not edit character or history")
 		var names: Array = app.inspector.find_children("*", "LineEdit", false, false)
-		var part_name: LineEdit = names[1]
+		var part_name: LineEdit = names[0]
 		part_name.grab_focus()
 		part_name.text = "Head renamed before selection"
 		await click_part("arm_r")

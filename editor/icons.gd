@@ -29,7 +29,15 @@ const PATHS := {
 	"image": '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m4 17 5-5 4 4 3-3 4 4"/>',
 	"keys": '<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h1M10 10h1M14 10h1M18 10h1M8 14h8"/>',
 	"chevron_down": '<path d="m6 9 6 6 6-6"/>',
+	"mesh": '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="m3 3 18 18M3 21 21 3"/>',
+	"layers": '<path d="m12 2 10 5-10 5L2 7Zm-10 10 10 5 10-5M2 17l10 5 10-5"/>',
 	"close": '<path d="M6 6l12 12M18 6 6 18"/>',
+	"select": '<path d="m4 4 7.07 17 2.51-7.39L21 11.07 4 4z"/>',
+	"move": '<path d="M12 3v18M3 12h18m-3-3 3 3-3 3M9 6l3-3 3 3M6 9l-3 3 3 3m3 3 3 3 3-3"/>',
+	"rotate": '<path d="M3 12a9 9 0 1 1 9 9M3 12V6m0 6h6"/><circle cx="12" cy="12" r="1"/>',
+	"marquee": '<path d="M3 7V5c0-1.1.9-2 2-2h2m4 0h2m4 0h2c1.1 0 2 .9 2 2v2m0 4v2m0 4v2c0 1.1-.9 2-2 2h-2m-4 0h-2m-4 0H5c-1.1 0-2-.9-2-2v-2m0-4v-2"/>',
+	"lasso": '<path d="M7 16C4 15 2 13 2 10c0-4 4.5-7 10-7s10 3 10 7-4.5 7-10 7H9"/><path d="M7 16c1.5 0 2.5 1 2.5 2.5S8.5 21 7 21s-2.5-1-2.5-2.5S5.5 16 7 16z"/>',
+	"hand": '<path d="M18 11V7a2 2 0 0 0-4 0m0 4V5a2 2 0 0 0-4 0v6m0-2a2 2 0 0 0-4 0v6m12-4a2 2 0 0 1 4 0v4a7 7 0 0 1-7 7h-2c-2 0-4-1-5-3l-4-5a2 2 0 0 1 3-2l3 3"/>',
 }
 
 static var cache := {}
@@ -68,17 +76,18 @@ static func updown() -> Texture2D:
 	var svg := '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="16" viewBox="0 0 9 16" fill="none" stroke="#938ca0" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="m1.4 5.4 3.1-3.1 3.1 3.1"/><path d="m1.4 10.6 3.1 3.1 3.1-3.1"/></svg>'
 	return _raster("updown", svg)
 
-static func check_box(checked: bool, disabled: bool = false) -> Texture2D:
-	var fill := "#201e1b" if checked else "#fffdf8"
-	var border := "#201e1b" if checked else "#cec5b6"
+static func check_box(checked: bool, disabled: bool = false, desktop: bool = false) -> Texture2D:
+	var checked_color := "#005fb8" if desktop else "#201e1b"
+	var fill := checked_color if checked else ("#ffffff" if desktop else "#fffdf8")
+	var border := checked_color if checked else ("#8d8d8d" if desktop else "#cec5b6")
 	var mark := ""
 	if checked:
 		mark = '<path d="m4 8 2.6 2.6L12 5" stroke="#f4f1eb" stroke-width="1.9" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
 	if disabled:
-		fill = "#ede9e1" if not checked else "#b9b1a4"
-		border = "#e2dbd0"
+		fill = ("#b0b0b0" if checked else "#ececec") if desktop else ("#b9b1a4" if checked else "#ede9e1")
+		border = "#b0b0b0" if desktop else "#e2dbd0"
 	var svg := '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 15 15"><rect x="0.7" y="0.7" width="13.6" height="13.6" rx="3" fill="%s" stroke="%s" stroke-width="1.1"/>%s</svg>' % [
 		fill, border, mark]
-	return _raster("box|%s|%s" % [str(checked), str(disabled)], svg)
+	return _raster("box|%s|%s|%s" % [str(checked), str(disabled), str(desktop)], svg)
 
 ## 品牌标记不使用绘制图标：顶栏直接用作者提供的 `assets/rigpop-mark.png`。

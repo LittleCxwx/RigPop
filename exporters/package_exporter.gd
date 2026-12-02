@@ -3,7 +3,7 @@ extends RefCounted
 const Character = preload("res://core/character.gd")
 const Store = preload("res://services/project_store.gd")
 const DesktopIcon = preload("res://exporters/desktop_icon.gd")
-const SOURCE_FILES := ["core/character.gd", "core/accessory_glue.gd", "core/input_router.gd", "core/action_player.gd", "services/project_store.gd", "runtime/shared/character_view.gd", "runtime/shared/pixel_effects.gd", "runtime/shared/secondary_motion.gd", "runtime/game/controller.gd", "runtime/game/character.tscn", "runtime/game/world.gd", "runtime/game/world.tscn"]
+const SOURCE_FILES := ["core/character.gd", "core/art_mesh.gd", "core/accessory_glue.gd", "core/input_router.gd", "core/action_player.gd", "services/project_store.gd", "runtime/shared/character_view.gd", "runtime/shared/pixel_effects.gd", "runtime/shared/secondary_motion.gd", "runtime/game/controller.gd", "runtime/game/character.tscn", "runtime/game/world.gd", "runtime/game/world.tscn"]
 
 static func write(path: String, text: String) -> String:
 	if DirAccess.make_dir_recursive_absolute(path.get_base_dir()) != OK: return "无法创建导出目录"
@@ -12,9 +12,16 @@ static func write(path: String, text: String) -> String:
 	file.store_string(text)
 	return ""
 
-static func export_package(doc: RefCounted, directory: String, target: String, icon: Image = null) -> Dictionary:
+static func export_package(doc: RefCounted, directory: String, target: String, icon: Image = null, companions: Array = []) -> Dictionary:
 	var errors := Character.validate(doc.model)
 	if not errors.is_empty(): return {"error": "\n".join(errors), "path": ""}
+	var members := [doc] + companions if target == "桌宠" else [doc]
+	var member_ids := {}
+	for member in members:
+		var member_errors := Character.validate(member.model)
+		if not member_errors.is_empty(): return {"error": "\n".join(member_errors), "path": ""}
+		if member_ids.has(member.model.id): return {"error": "组合中的角色必须不同。", "path": ""}
+		member_ids[member.model.id] = true
 	var basename := "RigPop_%s_%s_%d" % [doc.model.id, {"Godot": "godot", "桌宠": "pet", "工程": "project"}.get(target, "project"), Time.get_unix_time_from_system()]
 	var output := directory.path_join(basename)
 	if DirAccess.dir_exists_absolute(output): return {"error": "目标已存在，请稍后再导出", "path": output}
@@ -25,6 +32,14 @@ static func export_package(doc: RefCounted, directory: String, target: String, i
 	var character_relative := data_relative + "/character.rigpop.json"
 	var error: String = copy.save_to(staging.path_join(data_relative), target == "工程")
 	if not error.is_empty(): return {"error": error, "path": staging}
+	var roster := [{"id": doc.model.id, "name": doc.model.name, "path": character_relative}]
+	for member in members.slice(1):
+		var relative := "characters/" + str(member.model.id)
+		var companion_copy := Store.new()
+		companion_copy.restore(member.snapshot())
+		error = companion_copy.save_to(staging.path_join(relative), false)
+		if not error.is_empty(): return {"error": error, "path": staging}
+		roster.append({"id": member.model.id, "name": member.model.name, "path": relative + "/character.rigpop.json"})
 	if target == "Godot":
 		for path in SOURCE_FILES:
 			# Plain-text templates are shipped alongside the compiled editor runtime.
@@ -64,21 +79,26 @@ static func export_package(doc: RefCounted, directory: String, target: String, i
 		"coordinates": {"unit": "pixel", "origin": "feet", "positive_y": "down"},
 		"limitations": ["No combat ability handlers", "No PSD parser", "No Live2D model import"],
 		"required_modules": ["rigpop.shared.v1"], "runtime_sources": SOURCE_FILES if target == "Godot" else []}
+	if target == "桌宠": manifest.characters = roster
 	error = write(staging.path_join("manifest.json"), JSON.stringify(manifest, "\t"))
 	if not error.is_empty(): return {"error": error, "path": staging}
 	var readme := "# " + str(doc.model.name) + "\n\nRigPop %s / runtime API 1 / Godot 4.7.2\n\n" % application_version
 	if target == "Godot":
 		readme += "打开 project.godot 运行试演。manifest.json 的 entry_scene 是可实例化入口。\n\n合入现有项目时，只需复制 addons/rigpop_runtime/ 与 characters/ 至目标根目录，保持相对结构。共用运行目录只安装一次；重复导入前检查 manifest 中的 API 版本。将 characters/<角色ID>/character.tscn 拖入地图，地图摆放与角色创作数据独立。根目录 preview.* 与 project.godot 只供独立演示，不需要复制或覆盖用户场景。\n\n运行节点提供 configure(model, textures)、load_character(path)、execute(action_id)、clear_input()。移动由键鼠绑定执行，叠加动作只覆盖其定义的部件轨道。可用动作见 manifest.json。\n"
 	elif target == "桌宠":
-		readme += "双击 RigPopPet.exe，需保留同目录 RigPopPet.pck、rigpop_windows.dll、platform/ 与 character/。桌宠不占 Windows 主任务栏按钮。\n\n- 桌宠模式：按住 WASD 约 0.2 秒移动角色，短按可以正常打字。前台应用照常接收按键。左键拖动，右键点按开菜单，按住右键上下拖动调整 1～8 倍倍率。\n- 聚焦模式：桌宠获得键盘焦点，WASD 立即移动角色，按 Esc 返回桌宠模式。点回桌宠可重新获得焦点。\n- 固定模式：锁住角色位置和倍率，鼠标可穿过角色。点击屏幕左下角的紫色 R 猫头打开菜单，切换模式、隐藏或恢复桌宠。\n"
+		readme += "双击 RigPopPet.exe，需保留同目录 RigPopPet.pck、rigpop_windows.dll、platform/ 与 character/。桌宠不占 Windows 主任务栏按钮。\n\n- 桌宠模式：按住 WASD 约 0.2 秒移动角色，短按可以正常打字。前台应用照常接收按键。左键拖动，右键点按开菜单，按住右键向上放大、向下缩小，可在 1～8 倍之间连续调节。\n- 聚焦模式：桌宠获得键盘焦点，WASD 立即移动角色，按 Esc 返回桌宠模式。点回桌宠可重新获得焦点。\n- 固定模式：锁住角色位置和倍率，鼠标可穿过角色。点击屏幕左下角的紫色 R 猫头打开菜单，切换模式、隐藏或恢复桌宠。\n"
 		readme += "\n一次性动作完整播放后恢复当前状态，期间的桌宠按键不会排队。持续状态在按下配置的切换键时切换。状态姿势、移动限制和专属动作可在 RigPop 编辑器的「桌宠试演 → 状态与动作」中设置。\n"
+		readme += "\n右键桌宠或托盘图标可打开「详细设置」。修改按角色即时生效，并保存在本机。\n"
+		if roster.size() > 1: readme += "组合中的角色可从右键菜单的「切换角色」选择。请保留 characters/ 目录。\n"
 	else:
 		readme += "在 RigPop 中打开 character/character.rigpop.json。PNG 与 JSON 必须一同搬移。\n"
-	if doc.model.get("modules", {}).get("rigpop.art", {}).get("source", "") == "Kenney Toon Characters / Female adventurer":
+	var art_sources := []
+	for member in members: art_sources.append(member.model.get("modules", {}).get("rigpop.art", {}).get("source", ""))
+	if "Kenney Toon Characters / Female adventurer" in art_sources:
 		readme += "\n角色美术：Kenney Toon Characters / Female adventurer（CC0-1.0），https://kenney.nl/assets/toon-characters 。来源和授权见 licenses/Kenney-CC0.txt。\n"
 		error = write(staging.path_join("licenses/Kenney-CC0.txt"), FileAccess.get_file_as_string("res://licenses/Kenney-CC0.txt"))
 		if not error.is_empty(): return {"error": error, "path": staging}
-	if doc.model.get("modules", {}).get("rigpop.art", {}).get("source", "") == "Tyson Tan / Chibi Kiki II":
+	if "Tyson Tan / Chibi Kiki II" in art_sources:
 		readme += "\n角色美术：Tyson Tan / Chibi Kiki II（Krita 吉祥物，CC BY-SA 4.0），https://krita.org/en/about/mascot/ 。本角色为完整立绘的位移、旋转动画，未拆分四肢骨骼。改编图片与角色动画数据继续按 CC BY-SA 4.0 授权，见 licenses/Kiki-Attribution.txt 与 CC-BY-SA-4.0.txt。\n"
 		for filename in ["Kiki-Attribution.txt", "CC-BY-SA-4.0.txt"]:
 			error = write(staging.path_join("licenses/" + filename), FileAccess.get_file_as_string("res://licenses/" + filename))
@@ -92,8 +112,9 @@ static func export_package(doc: RefCounted, directory: String, target: String, i
 			if not license_text.is_empty():
 				error = write(staging.path_join("licenses/" + filename), license_text)
 				if not error.is_empty(): return {"error": error, "path": staging}
-	error = check.open_file(staging.path_join(character_relative))
-	if not error.is_empty(): return {"error": "导出回读失败：" + error, "path": staging}
+	for entry in roster:
+		error = check.open_file(staging.path_join(entry.path))
+		if not error.is_empty(): return {"error": "导出回读失败：" + error, "path": staging}
 	var publish_error := DirAccess.rename_absolute(staging, output)
 	# Windows scanners can briefly keep a newly copied executable open.
 	for attempt in 10:

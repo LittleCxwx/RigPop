@@ -29,17 +29,57 @@ static bool tracked_down[256];
 struct PetKeyEvent { DWORD time; unsigned int code; };
 static PetKeyEvent key_events[256];
 static unsigned int key_read, key_write;
+static bool typing_enabled;
+static HWND typing_focus_window;
+static bool typing_down[256];
+static unsigned int typing_held, typing_flags;
+static uint32_t desk_keys[256], desk_key_pulses;
+
+static bool typing_key(unsigned int key) {
+    return (key >= '0' && key <= '9') || (key >= 'A' && key <= 'Z') ||
+           (key >= VK_NUMPAD0 && key <= VK_DIVIDE) || (key >= VK_OEM_1 && key <= VK_OEM_3) ||
+           (key >= VK_OEM_4 && key <= VK_OEM_8) || key == VK_OEM_102 ||
+           (key >= VK_LSHIFT && key <= VK_RMENU) || key == VK_SHIFT || key == VK_CONTROL || key == VK_MENU ||
+           key == VK_TAB || key == VK_CAPITAL || key == VK_SPACE || key == VK_BACK || key == VK_RETURN ||
+           key == VK_PROCESSKEY || key == VK_PACKET;
+}
+
+static unsigned int desk_key_alias(unsigned int key) {
+    if (key == VK_LSHIFT || key == VK_RSHIFT) return VK_SHIFT;
+    if (key == VK_LCONTROL || key == VK_RCONTROL) return VK_CONTROL;
+    if (key == VK_LMENU || key == VK_RMENU) return VK_MENU;
+    return key;
+}
+
+static bool shortcut_modifiers_down() {
+    return ((GetAsyncKeyState(VK_CONTROL) | GetAsyncKeyState(VK_MENU) |
+             GetAsyncKeyState(VK_LWIN) | GetAsyncKeyState(VK_RWIN)) & 0x8000) != 0;
+}
 
 static LRESULT CALLBACK watch_pet_keys(int code, WPARAM message, LPARAM data) {
     if (code == HC_ACTION) {
         const auto *key = reinterpret_cast<const KBDLLHOOKSTRUCT *>(data);
         unsigned int vk = key->vkCode;
+        bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+        bool activity_allowed = typing_enabled && down && (!typing_focus_window || GetForegroundWindow() == typing_focus_window);
+        if (activity_allowed && vk < 256) desk_key_pulses |= desk_keys[vk] | desk_keys[desk_key_alias(vk)];
+        if (typing_enabled && vk < 256 && typing_key(vk)) {
+            if (activity_allowed) {
+                if (!typing_down[vk]) {
+                    typing_down[vk] = true;
+                    ++typing_held;
+                }
+                typing_flags |= 2;
+            } else if (!down && typing_down[vk]) {
+                typing_down[vk] = false;
+                --typing_held;
+                typing_flags |= 4;
+            }
+        }
         if (vk < 256 && tracked_keys[vk]) {
-            bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
             if (down != tracked_down[vk]) {
                 tracked_down[vk] = down;
-                bool modified = (GetAsyncKeyState(VK_CONTROL) | GetAsyncKeyState(VK_MENU) |
-                                 GetAsyncKeyState(VK_LWIN) | GetAsyncKeyState(VK_RWIN)) & 0x8000;
+                bool modified = shortcut_modifiers_down();
                 unsigned int next = (key_write + 1) % 256;
                 if (next == key_read) key_read = (key_read + 1) % 256;
                 key_events[key_write] = {key->time, vk | (down ? 256u : 0u) | (modified ? 512u : 0u)};
@@ -56,6 +96,12 @@ static void stop_pet_keys() {
     std::memset(tracked_keys, 0, sizeof(tracked_keys));
     std::memset(tracked_down, 0, sizeof(tracked_down));
     key_read = key_write = 0;
+    typing_enabled = false;
+    typing_focus_window = nullptr;
+    std::memset(typing_down, 0, sizeof(typing_down));
+    typing_held = typing_flags = 0;
+    std::memset(desk_keys, 0, sizeof(desk_keys));
+    desk_key_pulses = 0;
 }
 
 struct IconGroup {
@@ -468,6 +514,8 @@ static int64_t operate(int64_t handle, int64_t command, int64_t value) {
         GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                           reinterpret_cast<LPCWSTR>(&watch_pet_keys), &module);
         pet_keys_hook = SetWindowsHookExW(WH_KEYBOARD_LL, watch_pet_keys, module, 0);
+        typing_enabled = pet_keys_hook && (value & 2);
+        typing_focus_window = (value & 4) ? displayed : nullptr;
         return pet_keys_hook != nullptr;
     }
     if (command == 12 && value > 0 && value < 256 && pet_keys_hook) {
@@ -496,6 +544,33 @@ static int64_t operate(int64_t handle, int64_t command, int64_t value) {
         bool requested = surface->exit_focus_requested;
         surface->exit_focus_requested = false;
         return requested;
+    }
+    if (command == 19) {
+        // Reconcile held keys after a release missed during a desktop or focus switch.
+        for (unsigned int key = 0; typing_held && key < 256; ++key) {
+            if (typing_down[key] && !(GetAsyncKeyState(static_cast<int>(key)) & 0x8000)) {
+                typing_down[key] = false;
+                --typing_held;
+                typing_flags |= 4;
+            }
+        }
+        unsigned int activity = typing_flags | (typing_held ? 1u : 0u);
+        typing_flags = 0;
+        return activity;
+    }
+    if (command == 20 && value > 0 && (value >> 8) < 24) {
+        desk_keys[value & 255] |= 1u << (value >> 8);
+        return 1;
+    }
+    if (command == 21) {
+        uint32_t pulses = desk_key_pulses;
+        desk_key_pulses = 0;
+        uint32_t held = 0;
+        if (!typing_focus_window || GetForegroundWindow() == typing_focus_window) {
+            for (unsigned int key = 1; key < 256; ++key)
+                if (desk_keys[key] && (GetAsyncKeyState(static_cast<int>(key)) & 0x8000)) held |= desk_keys[key];
+        }
+        return static_cast<int64_t>(pulses) | (static_cast<int64_t>(held) << 24);
     }
     return 0;
 }

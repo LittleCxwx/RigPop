@@ -93,6 +93,23 @@ func run() -> void:
 	var exported := Exporter.export_package(app.doc, output, "Godot")
 	check(exported.error.is_empty(), "imported character exports to independent Godot project")
 	check(not DirAccess.dir_exists_absolute(str(exported.path).path_join("characters/%s/sources" % app.doc.model.id)), "runtime export excludes original PSD")
+	var before_append: Dictionary = app.doc.snapshot()
+	app.append_psd_layers(source, reader.layers, [reader.layers[1]])
+	check(app.doc.model.parts.size() == 5 and app.doc.model.id == before_append.model.id
+		and app.doc.model.actions == before_append.model.actions and app.doc.model.bindings == before_append.model.bindings,
+		"appending PSD layers preserves the character, actions, and bindings")
+	var added := Character.find_part(app.doc.model, app.selected)
+	var original_drawing: Dictionary = app.doc.model.parts[1]
+	var appended_pose := Character.transforms(app.doc.model, {}, 0)
+	var top_left: Vector2 = appended_pose[added.id] * -Character.vec(added.pivot)
+	var old_top_left: Vector2 = appended_pose[original_drawing.id] * -Character.vec(original_drawing.pivot)
+	check(top_left.is_equal_approx(old_top_left), "append from the same PSD aligns to the previous import origin")
+	var append_save := output.path_join("appended")
+	check(app.doc.save_to(append_save).is_empty() and opened.open_file(append_save.path_join("character.rigpop.json")).is_empty()
+		and opened.sources.size() == 1 and opened.model.parts.size() == 5, "appended PSD is retained and reopened")
+	app.undo()
+	check(app.doc.model.parts.size() == 4 and app.doc.model.actions == before_append.model.actions,
+		"PSD append is one undo step")
 	var action := Character.find_action(app.doc.model, "walk")
 	check(PresetStore.save_clip(action, app.doc.model, output.path_join("presets")).is_empty(), "custom motion saved as role preset")
 	var reused := PresetStore.load_clips(output.path_join("presets"), Templates.make("traveler").model)

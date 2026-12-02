@@ -5,26 +5,35 @@ const MODULE := "rigpop.desktop_states"
 const COMMAND_PREFIX := "state:"
 const FX_MODULE := "rigpop.desktop_effects"
 const FX_PREFIX := "effect:"
+const TYPING_MODULE := "rigpop.desktop_typing"
 const FALLBACK_MOVEMENT := {"A": "move_left", "D": "move_right", "W": "move_up", "S": "move_down"}
 const ACTION_LIMIT := 5.0
+const MAX_STATES := 32
 
 static func state(title: String = "原始", key: String = "", clip: String = "",
 		overlay: bool = true, locked: bool = false, variants: Dictionary = {}, lock_jump: bool = false) -> Dictionary:
 	return {"name": title, "key": key, "clip": clip, "overlay": overlay,
-		"lock_movement": locked, "lock_jump": lock_jump, "variants": variants.duplicate()}
+		"lock_movement": locked, "lock_jump": lock_jump, "variants": variants.duplicate(),
+		"disabled_actions": [], "allow_effects": true, "allow_interaction": true}
 
 static func read(model: Dictionary) -> Array:
 	var module = model.get("modules", {}).get(MODULE, {})
 	var source = module.get("states", []) if module is Dictionary else []
 	var items := []
 	if source is Array:
-		for item in source:
+		for item in source.slice(0, MAX_STATES):
 			if not item is Dictionary: continue
 			var variants = item.get("variants", {})
 			var clip := str(item.get("clip", ""))
-			items.append(state(str(item.get("name", "状态")), str(item.get("key", "")), clip,
+			var entry := state(str(item.get("name", "状态")), str(item.get("key", "")), clip,
 				bool(item.get("overlay", true)), bool(item.get("lock_movement", false)),
-				variants if variants is Dictionary else {}, bool(item.get("lock_jump", clip == "seated"))))
+				variants if variants is Dictionary else {}, bool(item.get("lock_jump", clip == "seated")))
+			if item.get("disabled_actions") is Array:
+				for id in item.disabled_actions:
+					if id is String and not id in entry.disabled_actions: entry.disabled_actions.append(id)
+			entry.allow_effects = bool(item.get("allow_effects", true))
+			entry.allow_interaction = bool(item.get("allow_interaction", true))
+			items.append(entry)
 	return [state()] if items.is_empty() else items
 
 static func resolve(model: Dictionary, selected: Dictionary, action: String) -> String:
@@ -33,6 +42,11 @@ static func resolve(model: Dictionary, selected: Dictionary, action: String) -> 
 
 static func is_jump(action: String) -> bool:
 	return action == "jump" or action.begins_with("jump_")
+
+static func allows_action(selected: Dictionary, command: String, resolved: String) -> bool:
+	var blocked: Array = selected.get("disabled_actions", [])
+	if command in blocked or resolved in blocked: return false
+	return not (selected.get("lock_jump", false) and (is_jump(command) or is_jump(resolved)))
 
 static func effects(model: Dictionary) -> Array:
 	var stored = model.get("modules", {}).get(FX_MODULE)

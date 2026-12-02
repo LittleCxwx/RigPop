@@ -4,6 +4,8 @@ const Character = preload("res://core/character.gd")
 const STEP := 1.0 / 120.0
 var angles := {}
 var rates := {}
+var chain_angles := {}
+var chain_rates := {}
 var previous := Vector2.ZERO
 var last_anchors := {}
 var filtered_velocities := {}
@@ -15,6 +17,8 @@ var drag_rate := 0.0
 func reset() -> void:
 	angles.clear()
 	rates.clear()
+	chain_angles.clear()
+	chain_rates.clear()
 	initialized = false
 	last_anchors.clear()
 	filtered_velocities.clear()
@@ -34,7 +38,10 @@ func advance(model: Dictionary, delta: float, point: Vector2, drag_speed_x: floa
 	var targets := {}
 	for part in model.get("parts", []):
 		var spring = part.get("spring", {})
-		if not spring is Dictionary or not spring.get("enabled", false) or part.get("physics_pinned", false): continue
+		if not spring is Dictionary or not spring.get("enabled", false) or part.get("physics_pinned", false):
+			chain_angles.erase(part.id)
+			chain_rates.erase(part.id)
+			continue
 		var pose: Transform2D = anchors.get(part.id, Transform2D.IDENTITY)
 		var last: Vector2 = last_anchors.get(part.id, pose.origin)
 		var velocity := (drive + (pose.origin - last) / delta).limit_length(260.0)
@@ -72,3 +79,28 @@ func advance(model: Dictionary, delta: float, point: Vector2, drag_speed_x: floa
 			if absf(next) == limit and signf(rate) == signf(next): rate = 0.0
 			angles[part.id] = next
 			rates[part.id] = rate
+			var count := clampi(int(spring.get("segments", 1)), 1, 8) if spring.get("bend", false) else 1
+			if count == 1:
+				chain_angles.erase(part.id)
+				chain_rates.erase(part.id)
+				continue
+			var spans: PackedFloat32Array = chain_angles.get(part.id, PackedFloat32Array())
+			var velocity: PackedFloat32Array = chain_rates.get(part.id, PackedFloat32Array())
+			if spans.size() != count:
+				spans.resize(count)
+				spans.fill(0.0)
+				velocity.resize(count)
+				velocity.fill(0.0)
+			var lag := clampf(float(spring.get("lag", 0.55)), 0.0, 1.0)
+			var follow := lerpf(0.82, 0.26, lag)
+			var upstream := next
+			for i in count:
+				var previous_angle := spans[i]
+				var response := lerpf(1.0, follow, float(i + 1) / count)
+				velocity[i] += ((upstream - previous_angle) * stiffness * response
+					- velocity[i] * damping * sqrt(response) * 0.82) * STEP
+				spans[i] = clampf(previous_angle + velocity[i] * STEP, -limit, limit)
+				if absf(spans[i]) >= limit and signf(velocity[i]) == signf(spans[i]): velocity[i] = 0.0
+				upstream = previous_angle
+			chain_angles[part.id] = spans
+			chain_rates[part.id] = velocity

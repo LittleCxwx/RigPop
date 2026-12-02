@@ -22,6 +22,7 @@ func _ready() -> void:
 			export_selected.emit(null)
 			queue_free())
 	confirmed.connect(func() -> void:
+		hide()
 		export_selected.emit(canvas.image)
 		queue_free())
 	canceled.connect(queue_free)

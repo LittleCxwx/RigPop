@@ -11,6 +11,7 @@ const Store = preload("res://services/project_store.gd")
 const Presets = preload("res://core/presets.gd")
 const Rig = preload("res://core/rig.gd")
 const OcTemplate = preload("res://services/oc_template.gd")
+const TypingCatTemplate = preload("res://services/typing_cat_template.gd")
 
 const LINGXI_TEMPLATE := "res://assets/templates/lingxi/character.rigpop.json"
 const ADVENTURER_TEMPLATE := "res://assets/templates/adventurer/character.rigpop.json"
@@ -34,6 +35,8 @@ static func sprite(rows: Array) -> Image:
 static func make(kind: String = "kiki") -> RefCounted:
 	if kind == "oc":
 		return OcTemplate.make()
+	if kind == "typing_cat":
+		return TypingCatTemplate.make()
 	if kind == "kiki":
 		var kiki := Store.new()
 		var error: String = kiki.open_file(KIKI_TEMPLATE)

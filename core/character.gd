@@ -1,6 +1,7 @@
 extends RefCounted
 
 const Glue = preload("res://core/accessory_glue.gd")
+const ArtMesh = preload("res://core/art_mesh.gd")
 
 const FORMAT_VERSION := 1
 const API_VERSION := 1
@@ -28,7 +29,8 @@ static func reparent(model: Dictionary, id: String, parent: String) -> bool:
 	var parent_world: Transform2D = world.get(parent, Transform2D.IDENTITY)
 	var local: Transform2D = parent_world.affine_inverse() * world[id]
 	p.parent = parent
-	p.position = [local.origin.x, local.origin.y]
+	var position := local.origin + rotation_pivot(p).rotated(local.get_rotation()) - rotation_anchor(p)
+	p.position = [position.x, position.y]
 	p.rotation = rad_to_deg(local.get_rotation())
 	return true
 
@@ -59,8 +61,30 @@ static func find_action(model: Dictionary, id: String) -> Dictionary:
 			return clip
 	return {}
 
+static func draw_order(model: Dictionary) -> Array:
+	var parts: Array = model.get("parts", []).duplicate()
+	var order := {}
+	for i in parts.size(): order[parts[i].id] = i
+	parts.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return order[a.id] < order[b.id] if int(a.z) == int(b.z) else int(a.z) < int(b.z))
+	return parts
+
 static func vec(a: Array) -> Vector2:
 	return Vector2(float(a[0]), float(a[1]))
+
+static func rotation_pivot(part_data: Dictionary) -> Vector2:
+	return vec(part_data.get("rotation_pivot", [0, 0]))
+
+static func rotation_anchor(part_data: Dictionary) -> Vector2:
+	return vec(part_data.rotation_anchor) if part_data.has("rotation_anchor") else rotation_pivot(part_data)
+
+static func rotation_radians(p: Dictionary, pose_data: Dictionary, offset: float = 0.0) -> float:
+	var angle := float(pose_data.get("rotation", 0))
+	if not p.get("physics_pinned", false): angle += offset
+	var limits: Array = p.get("rotation_limit", [])
+	if limits.size() == 2:
+		angle = clampf(wrapf(angle, -180.0, 180.0), float(limits[0]), float(limits[1]))
+	return deg_to_rad(float(p.rotation) + angle)
 
 static func pose(clip: Dictionary, id: String, frame: float) -> Dictionary:
 	var result := {"position": [0, 0], "rotation": 0.0}
@@ -127,21 +151,19 @@ static func transforms(model: Dictionary, clip: Dictionary, frame: float, overla
 			if not str(p.parent).is_empty() and not result.has(p.parent):
 				continue
 			var sampled := layered_pose(clip, p.id, frame, overlay, overlay_frame, layers)
-			var angle := float(sampled.get("rotation", 0))
-			if not p.get("physics_pinned", false):
-				angle += float(offsets.get(p.id, 0))
 			var travel := vec(p.position) + vec(sampled.get("position", [0, 0]))
 			if p.get("lock_bone_length", false) and not str(p.parent).is_empty():
 				var rest := vec(p.position)
 				travel = travel.normalized() * rest.length() if not travel.is_zero_approx() else rest
-			var limits = p.get("rotation_limit", [])
-			if limits is Array and limits.size() == 2:
-				angle = clampf(wrapf(angle, -180.0, 180.0), float(limits[0]), float(limits[1]))
-			var radians := deg_to_rad(float(p.rotation) + angle)
+			var radians := rotation_radians(p, sampled, float(offsets.get(p.id, 0)))
+			var anchor := rotation_anchor(p)
 			if bends.has(p.parent):
 				var bend: Dictionary = bends[p.parent]
-				radians += Glue.tangent(travel, bend)
+				var tangent := Glue.tangent(travel, bend)
+				radians += tangent
+				anchor = anchor.rotated(tangent)
 				travel = Glue.deform(travel, bend)
+			travel += anchor - rotation_pivot(p).rotated(radians)
 			var local := Transform2D(radians, travel)
 			result[p.id] = result.get(p.parent, Transform2D.IDENTITY) * local
 			pending.remove_at(i)
@@ -176,6 +198,12 @@ static func contact_weight(ranges: Variant, frame: float) -> float:
 	return 0.0
 
 static func plant_foot(model: Dictionary, result: Dictionary, rest: Dictionary, ids: Array, weight: float, side: float) -> void:
+	if not result.has(ids[2]): return
+	var target: Transform2D = rest[ids[2]]
+	place_limb(model, result, ids, target.origin, target.get_rotation(), weight, side)
+
+static func place_limb(model: Dictionary, result: Dictionary, ids: Array,
+		target: Vector2, target_rotation: float, weight: float, side: float) -> void:
 	var thigh: String = ids[0]
 	var shin: String = ids[1]
 	var foot: String = ids[2]
@@ -187,7 +215,7 @@ static func plant_foot(model: Dictionary, result: Dictionary, rest: Dictionary, 
 	var upper := hip.distance_to(knee)
 	var lower := knee.distance_to(ankle)
 	if upper < 0.01 or lower < 0.01: return
-	var aim: Vector2 = ankle.lerp(rest[foot].origin, weight) - hip
+	var aim: Vector2 = ankle.lerp(target, weight) - hip
 	var direction := aim.normalized() if not aim.is_zero_approx() else Vector2.DOWN
 	var distance := clampf(aim.length(), absf(upper - lower) + 0.001, upper + lower - 0.001)
 	var along := (upper * upper - lower * lower + distance * distance) / (2.0 * distance)
@@ -201,7 +229,7 @@ static func plant_foot(model: Dictionary, result: Dictionary, rest: Dictionary, 
 	# Blend the joint rotations themselves so a different knee bend cannot snap on contact.
 	rotate_branch(model, result, thigh, thigh_turn * weight)
 	rotate_branch(model, result, shin, wrapf(shin_turn - thigh_turn, -PI, PI) * weight)
-	var upright: float = lerp_angle(foot_angle, rest[foot].get_rotation(), weight)
+	var upright: float = lerp_angle(foot_angle, target_rotation, weight)
 	rotate_branch(model, result, foot, wrapf(upright - result[foot].get_rotation(), -PI, PI))
 
 static func rotate_branch(model: Dictionary, result: Dictionary, id: String, angle: float) -> void:
@@ -275,15 +303,30 @@ static func validate(model: Dictionary) -> PackedStringArray:
 		else:
 			for key in ["limit", "stiffness", "damping", "weight", "axis_angle", "pin"]:
 				if spring.has(key) and not numeric(spring[key]): errors.append("摆动参数无效")
-		ids[p.id] = true
+			var segments = spring.get("segments", 1)
+			if not numeric(segments) or segments < 1 or segments > 8 or floorf(segments) != segments: errors.append("柔性链节数无效")
+			var lag = spring.get("lag", 0.55)
+			if not numeric(lag) or lag < 0.0 or lag > 1.0: errors.append("柔性链末端延迟无效")
+			if spring.has("sections"):
+				if not valid_sections(spring.sections, segments): errors.append("物理分段无效")
+		ids[p.id] = p
 		for field in ["position", "pivot"]:
 			if not valid_vector(p[field]):
 				errors.append("部件坐标无效：%s" % p.id)
+		for field in ["rotation_pivot", "rotation_anchor"]:
+			if p.has(field) and not valid_vector(p[field]): errors.append("旋转圆心坐标无效：%s" % p.id)
 		if not safe_path(str(p.asset)):
 			errors.append("素材路径必须为安全相对路径")
 	for p in model.parts:
 		if not p is Dictionary or not p.has_all(["id", "parent"]):
 			continue
+		if p.has("mesh"):
+			if not ArtMesh.valid(p.mesh) or p.get("kind", "part") == "joint":
+				errors.append("部件网格无效：%s" % p.id)
+			elif not p.mesh.target.is_empty():
+				var target: Dictionary = ids.get(p.mesh.target, {})
+				if target.is_empty() or target.get("kind", "part") == "joint" or ArtMesh.target_cycle(ids, str(p.id), p.mesh.target):
+					errors.append("胶水目标不存在或形成循环：%s" % p.id)
 		var seen := {p.id: true}
 		var parent: String = str(p.parent)
 		while not parent.is_empty():
@@ -373,6 +416,16 @@ static func validate(model: Dictionary) -> PackedStringArray:
 		if not b.command in ["move_left", "move_right", "move_up", "move_down"] and not action_ids.has(b.command):
 			errors.append("控制引用不存在的动作：" + str(b.command))
 	return errors
+
+static func valid_sections(value: Variant, count: Variant) -> bool:
+	if not value is Array or value.size() < 2 or value.size() > 8 or value.size() != count: return false
+	var previous := 0.0
+	for section in value:
+		if not section is Dictionary or not numeric(section.get("end")) or not numeric(section.get("turn")): return false
+		var boundary := float(section.end)
+		if boundary - previous < Glue.MIN_SECTION - 0.000001 or boundary > 1.0 or absf(section.turn) > 58.0: return false
+		previous = boundary
+	return is_equal_approx(previous, 1.0)
 
 static func valid_vector(value: Variant) -> bool:
 	if not value is Array or value.size() != 2: return false

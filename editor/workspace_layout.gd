@@ -4,6 +4,7 @@ const ThemeKit = preload("res://editor/theme.gd")
 const Icons = preload("res://editor/icons.gd")
 const ConfirmBox = preload("res://editor/confirm_box.gd")
 const Stage = preload("res://editor/stage.gd")
+const LayerTree = preload("res://editor/layer_tree.gd")
 const PixelCanvas = preload("res://editor/pixel_canvas.gd")
 const Timeline = preload("res://editor/timeline.gd")
 const Character = preload("res://core/character.gd")
@@ -144,10 +145,8 @@ func build_library(parent: Node) -> void:
 	app.library_picker = OptionButton.new()
 	app.library_picker.custom_minimum_size = Vector2(0, 28)
 	app.library_picker.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	app.library_picker.tooltip_text = "切换最近打开的角色工程"
-	app.library_picker.item_selected.connect(func(i: int) -> void:
-		var path: String = app.library_picker.get_item_metadata(i)
-		if not path.is_empty(): app.guard(func() -> void: app.load_project(path)))
+	app.library_picker.tooltip_text = "切换内置模板或打开本机工程"
+	app.library_picker.item_selected.connect(app.select_library_item)
 	col.add_child(app.library_picker)
 
 	var row := HBoxContainer.new()
@@ -156,19 +155,25 @@ func build_library(parent: Node) -> void:
 	var fresh = app.outline_button(row, "新建", app.show_new)
 	fresh.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	app.tool_button(row, "copy", "复制当前角色", app.duplicate_character)
+	app.tool_button(row, "open", "打开本机存档文件夹", app.open_library_folder)
 
 	app.gap(col, 8)
 
 	var header := HBoxContainer.new()
 	header.add_theme_constant_override("separation", 2)
 	col.add_child(header)
-	app.heading(header, "部件")
+	app.heading(header, "图层")
 	app.expand(header)
+	var hierarchy := small_tool(header, "layers", "切换图层顺序和父子关系", func() -> void:
+		app.tree.hierarchy = not app.tree.hierarchy
+		app.rebuild_tree())
+	hierarchy.toggle_mode = true
 	small_tool(header, "new", "添加空白部件", app.add_part)
 	small_tool(header, "bone", "添加关节", app.add_joint)
 	small_tool(header, "trash", "删除选中部件（可撤销）", app.delete_part)
 
-	app.tree = Tree.new()
+	app.tree = LayerTree.new()
+	app.tree.layer_dropped.connect(app.move_layer)
 	app.tree.custom_minimum_size.y = 120
 	app.tree.hide_root = true
 	app.tree.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -188,7 +193,22 @@ func build_library(parent: Node) -> void:
 	col.add_child(app.tree)
 
 	col.add_child(HSeparator.new())
-	app.action_row(col, "导入图片 / 图集", "image", app.import_image)
+	var import_menu := MenuButton.new()
+	import_menu.text = "导入"
+	import_menu.icon = Icons.get_icon("open", 17)
+	import_menu.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	import_menu.custom_minimum_size.y = 30
+	import_menu.get_popup().add_item("图片 / 图集", 0)
+	import_menu.get_popup().add_item("添加 PSD 图层", 1)
+	import_menu.get_popup().add_item("导入桌宠工程", 2)
+	var on_import := func(id: int) -> void:
+		app.flush_field()
+		match id:
+			0: app.import_image()
+			1: app.import_psd(true)
+			2: app.choose_pet_project()
+	import_menu.get_popup().id_pressed.connect(on_import)
+	col.add_child(import_menu)
 	app.action_row(col, "控制绑定", "keys", app.show_controls)
 
 # --- 中央画布：一条 34 px 工具带 + 深色舞台 ------------------------------
@@ -221,6 +241,15 @@ func build_workspace(parent: Node) -> void:
 		app.stage.queue_redraw())
 	bones.toggle_mode = true
 	bones.button_pressed = true
+	app.tool_button(row, "mesh", "三角网格 · 左键拖动顶点，右键切换重叠点黏合", func() -> void:
+		app.stage.set_tool("move")
+		app.stage.mesh_mode = not app.stage.mesh_mode
+		app.stage.glue_tool = false
+		app.stage.sections_mode = false
+		app.stage.adding_vertex = false
+		if app.stage.mesh_mode and app.mode == 0: app.inspector_panel.show_page("网格")
+		else: app.rebuild_inspector()
+		app.stage.queue_redraw())
 	var onion = app.tool_button(row, "eye", "洋葱皮：叠加显示上一帧", func() -> void:
 		app.stage.onion = not app.stage.onion
 		app.update_canvas())
@@ -241,18 +270,49 @@ func build_workspace(parent: Node) -> void:
 		if child is Button:
 			child.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 
+	var canvas_row := HBoxContainer.new()
+	canvas_row.add_theme_constant_override("separation", 0)
+	canvas_row.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	work.add_child(canvas_row)
 	app.stage_stack = Control.new()
 	app.stage_stack.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	app.stage_stack.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	app.stage_stack.custom_minimum_size = Vector2(240, 160)
-	work.add_child(app.stage_stack)
+	canvas_row.add_child(app.stage_stack)
 
 	app.stage = Stage.new()
 	app.stage.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	app.stage_stack.add_child(app.stage)
 	app.stage.part_selected.connect(app.select_part)
+	app.stage.selection_changed.connect(app.select_parts)
+	app.stage.tool_changed.connect(func(_tool: String) -> void: app.rebuild_inspector.call_deferred())
 	app.stage.drag_started.connect(func() -> void: app.playing = false; app.begin_change())
+	app.stage.rotation_started.connect(func() -> void: app.playing = false; app.begin_change())
+	app.stage.rotation_dragged.connect(app.rotate_part)
+	app.stage.rotation_pivot_dragged.connect(app.move_rotation_pivot)
+	app.stage.rotation_finished.connect(func() -> void: app.commit_change("编辑部件旋转"); app.rebuild_inspector())
+	app.stage.duplicate_drag_started.connect(app.duplicate_drag_layer)
 	app.stage.part_dragged.connect(app.drag_part)
 	app.stage.drag_finished.connect(func() -> void: app.commit_change("移动部件"); app.rebuild_inspector())
+	app.stage.vertex_dragged.connect(app.drag_vertex)
+	app.stage.vertex_drag_finished.connect(func() -> void: app.commit_change("移动网格顶点"))
+	app.stage.vertex_glue_toggled.connect(app.toggle_vertex_glue)
+	app.stage.preview_started.connect(func() -> void:
+		app.playing = false
+		app.update_canvas(true))
+	app.stage.vertex_selected.connect(func() -> void:
+		if app.mode == 0 and app.inspector_panel.page == "网格": app.rebuild_inspector.call_deferred())
+	app.stage.vertex_added.connect(app.add_mesh_vertex)
+	app.stage.vertex_deleted.connect(app.delete_mesh_vertex)
+	app.stage.vertex_fixed.connect(app.toggle_mesh_fixed)
+	app.stage.section_drag_started.connect(func() -> void:
+		app.playing = false
+		app.begin_change())
+	app.stage.section_dragged.connect(app.edit_section_handle)
+	app.stage.section_drag_finished.connect(func() -> void: app.commit_change("编辑物理分段"))
+	app.stage.glue_stroke_started.connect(func() -> void: app.playing = false; app.begin_change())
+	app.stage.glue_painted.connect(app.paint_glue)
+	app.stage.glue_stroke_finished.connect(func() -> void: app.commit_change("涂绘胶水权重"))
 
 	app.pixel = PixelCanvas.new()
 	app.pixel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -261,6 +321,7 @@ func build_workspace(parent: Node) -> void:
 	app.pixel.stroke_finished.connect(func() -> void: app.commit_change("像素笔画"); app.doc.refresh_textures(); app.update_canvas())
 	app.pixel.image_changed.connect(func() -> void: app.doc.refresh_textures(); app.stored_dirty = true)
 	app.pixel.color_picked.connect(func(c: Color) -> void: app.pixel.color = c; app.rebuild_inspector())
+	app.pixel.tool_shortcut.connect(func(_tool: String) -> void: app.rebuild_inspector())
 
 	app.game_container = SubViewportContainer.new()
 	app.game_container.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -277,6 +338,47 @@ func build_workspace(parent: Node) -> void:
 	app.game_container.add_child(app.game_viewport)
 	app.game_world = load("res://runtime/game/world.tscn").instantiate()
 	app.game_viewport.add_child(app.game_world)
+	build_canvas_tools(canvas_row)
+
+func build_canvas_tools(parent: HBoxContainer) -> void:
+	var rail := PanelContainer.new()
+	rail.custom_minimum_size.x = 38
+	var style := ThemeKit.flat(ThemeKit.PAPER, 0, ThemeKit.LINE)
+	style.set_border_width_all(0)
+	style.border_width_right = 1
+	rail.add_theme_stylebox_override("panel", style)
+	app.canvas_tool_rail = rail
+	parent.add_child(rail)
+	parent.move_child(rail, 0)
+	var content = app.inset(rail, 4, 4, 6, 4)
+	app.stage_tools = VBoxContainer.new()
+	content.add_child(app.stage_tools)
+	app.pixel_tools = VBoxContainer.new()
+	content.add_child(app.pixel_tools)
+	var shared := {"move": "移动（V）", "marquee": "矩形选框（M）", "lasso": "自由套索（L）", "hand": "抓手（H）"}
+	build_tool_buttons(app.stage_tools, {"select": "选择部件（A）", "move": shared.move,
+		"rotate": "旋转部件（R） · 拖圆心定位，拖箭头转动，Shift 按 15° 吸附",
+		"marquee": shared.marquee, "lasso": shared.lasso, "hand": shared.hand}, app.stage.set_tool, app.stage.tool_changed, "move")
+	build_tool_buttons(app.pixel_tools, {"move": shared.move, "marquee": shared.marquee,
+		"lasso": shared.lasso, "hand": shared.hand, "pencil": "铅笔（B）", "eraser": "橡皮擦（E）",
+		"fill": "填充（G）", "picker": "取色（I）"}, app.pixel.set_tool, app.pixel.tool_shortcut, "pencil")
+
+func build_tool_buttons(column: Control, tools: Dictionary, choose: Callable, changed: Signal, current: String) -> void:
+	column.add_theme_constant_override("separation", 3)
+	var group := ButtonGroup.new()
+	var buttons := {}
+	for id in tools:
+		var button: Button = app.tool_button(column, id, tools[id], choose.bind(id))
+		button.custom_minimum_size = Vector2(29, 29)
+		button.toggle_mode = true
+		button.button_group = group
+		button.add_theme_stylebox_override("pressed", ThemeKit.flat(ThemeKit.SELECT, 4, ThemeKit.LINE_2, 3, 3))
+		button.add_theme_stylebox_override("hover_pressed", ThemeKit.flat(ThemeKit.SELECT, 4, ThemeKit.INK_2, 3, 3))
+		button.set_pressed_no_signal(id == current)
+		buttons[id] = button
+	changed.connect(func(id: String) -> void:
+		for tool in buttons:
+			buttons[tool].set_pressed_no_signal(tool == id))
 
 # --- 右栏：属性检查器 ---------------------------------------------------
 
@@ -289,15 +391,24 @@ func build_inspector(parent: Node) -> void:
 	panel.add_theme_stylebox_override("panel", style)
 	parent.add_child(panel)
 
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 0)
+	panel.add_child(column)
+	var tabs := HBoxContainer.new()
+	tabs.add_theme_constant_override("separation", 0)
+	column.add_child(tabs)
+	column.add_child(HSeparator.new())
 	var scroll := ScrollContainer.new()
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	panel.add_child(scroll)
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	column.add_child(scroll)
 	var inset = app.inset(scroll, 14, 12, 14, 18)
 	inset.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	app.inspector = VBoxContainer.new()
 	app.inspector.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	app.inspector.add_theme_constant_override("separation", 4)
 	inset.add_child(app.inspector)
+	app.inspector_panel.build_tabs(tabs, scroll)
 
 # --- 时间轴：播放、动作、关键帧三段，不要一排等重按钮 --------------------
 

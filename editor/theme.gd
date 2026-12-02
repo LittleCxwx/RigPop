@@ -33,6 +33,14 @@ const CANVAS_CHECK := Color("232129")
 const CANVAS_LINE := Color("2f2b36")
 const CANVAS_ANCHOR := Color("8c85a0")
 
+const DESKTOP_BACKGROUND := Color("f3f3f3")
+const DESKTOP_SURFACE := Color("ffffff")
+const DESKTOP_TEXT := Color("1f1f1f")
+const DESKTOP_SECONDARY := Color("505050")
+const DESKTOP_BORDER := Color("dedede")
+const DESKTOP_ACCENT := Color("005fb8")
+const DESKTOP_SELECTION := Color("dcecff")
+
 # --- 兼容旧命名 ---------------------------------------------------------
 const TEXT := INK_2
 const TEXT_SECONDARY := MUTED
@@ -224,6 +232,94 @@ static func make() -> Theme:
 	t.set_constant("separation", "VBoxContainer", 8)
 	t.set_constant("separation", "HFlowContainer", 6)
 
+	return t
+
+static func desktop_settings() -> Theme:
+	var t := make()
+	var foreground := DESKTOP_TEXT
+	var muted := DESKTOP_SECONDARY
+	var border := DESKTOP_BORDER
+	var surface := DESKTOP_SURFACE
+	var selection := DESKTOP_SELECTION
+	var hover := Color("ebebeb")
+	var pressed := Color("e3e3e3")
+	var focus := flat(Color.TRANSPARENT, 4, DESKTOP_ACCENT)
+	var frame := flat(surface, 4, Color("cccccc"), 10, 6)
+	var ui_font := SystemFont.new()
+	ui_font.font_names = PackedStringArray(["Segoe UI", "Microsoft YaHei UI"])
+	ui_font.fallbacks = [font(400)]
+	t.default_font = ui_font
+	t.default_font_size = 14
+	var window_frame := flat(DESKTOP_BACKGROUND, 6, Color("bdbdbd"))
+	window_frame.set_expand_margin_all(1)
+	window_frame.expand_margin_top = 32
+	window_frame.shadow_color = Color(0.0, 0.0, 0.0, 0.15)
+	window_frame.shadow_size = 8
+	window_frame.shadow_offset = Vector2(0, 3)
+	t.set_stylebox("embedded_border", "Window", window_frame)
+	t.set_stylebox("embedded_unfocused_border", "Window", window_frame)
+	t.set_color("title_color", "Window", foreground)
+	t.set_constant("title_height", "Window", 32)
+	t.set_constant("close_h_offset", "Window", 34)
+	t.set_icon("close", "Window", Icons.get_icon("close", 20, foreground))
+	t.set_icon("close_pressed", "Window", Icons.get_icon("close", 20, Color("a4262c")))
+	for type in ["AcceptDialog", "Button", "CheckBox", "CheckButton", "Label", "LineEdit", "OptionButton", "TextEdit", "ItemList", "PopupMenu", "TooltipLabel"]:
+		t.set_font("font", type, ui_font)
+		t.set_font_size("font_size", type, 14)
+		for state in ["font_color", "font_focus_color", "font_hover_color", "font_hovered_color", "font_pressed_color", "font_hover_pressed_color", "font_hovered_selected_color", "font_selected_color"]:
+			t.set_color(state, type, foreground)
+		t.set_color("font_disabled_color", type, muted)
+		t.set_color("font_uneditable_color", type, muted)
+		t.set_color("font_placeholder_color", type, muted)
+	for type in ["LineEdit", "TextEdit"]:
+		t.set_color("selection_color", type, selection)
+		t.set_color("caret_color", type, foreground)
+		t.set_stylebox("normal", type, frame)
+		t.set_stylebox("focus", type, focus)
+		t.set_stylebox("read_only", type, flat(DESKTOP_BACKGROUND, 4, border, 10, 6))
+	for type in ["Button", "OptionButton", "CheckBox", "CheckButton"]:
+		var check: bool = type in ["CheckBox", "CheckButton"]
+		t.set_stylebox("normal", type, flat(Color.TRANSPARENT, 4, Color.TRANSPARENT, 3, 5) if check else frame)
+		t.set_stylebox("hover", type, flat(hover, 4, Color.TRANSPARENT if check else border, 3 if check else 10, 6))
+		t.set_stylebox("pressed", type, t.get_stylebox("normal", type) if check else flat(pressed, 4, border, 10, 6))
+		t.set_stylebox("hover_pressed", type, t.get_stylebox("hover" if check else "pressed", type))
+		t.set_stylebox("disabled", type, flat(DESKTOP_BACKGROUND, 4, Color.TRANSPARENT if check else border, 3 if check else 10, 6))
+		t.set_stylebox("focus", type, focus)
+	t.set_icon("arrow", "OptionButton", Icons.chevron_down(muted, 15))
+	t.set_constant("arrow_margin", "OptionButton", 10)
+	t.set_icon("checked", "CheckBox", Icons.check_box(true, false, true))
+	t.set_icon("unchecked", "CheckBox", Icons.check_box(false, false, true))
+	t.set_icon("checked_disabled", "CheckBox", Icons.check_box(true, true, true))
+	t.set_icon("unchecked_disabled", "CheckBox", Icons.check_box(false, true, true))
+	t.set_stylebox("panel", "ItemList", flat(surface, 6, border, 6, 5))
+	t.set_stylebox("focus", "ItemList", flat(Color.TRANSPARENT, 6, border))
+	t.set_stylebox("hovered", "ItemList", flat(hover, 4))
+	for style in ["selected", "selected_focus", "hovered_selected", "hovered_selected_focus"]:
+		t.set_stylebox(style, "ItemList", flat(selection, 4))
+	t.set_stylebox("cursor", "ItemList", focus)
+	t.set_stylebox("cursor_unfocused", "ItemList", flat(Color.TRANSPARENT))
+	t.set_constant("v_separation", "ItemList", 14)
+	t.set_stylebox("panel", "PopupMenu", flat(surface, 6, border, 5, 5))
+	t.set_stylebox("hover", "PopupMenu", flat(selection, 4))
+	t.set_stylebox("separator", "PopupMenu", flat(border))
+	t.set_color("font_accelerator_color", "PopupMenu", muted)
+	t.set_color("font_separator_color", "PopupMenu", muted)
+	t.set_stylebox("panel", "TooltipPanel", flat(surface, 4, border, 8, 6))
+	t.set_stylebox("panel", "AcceptDialog", flat(DESKTOP_BACKGROUND, 0, Color.TRANSPARENT, 18, 14))
+	t.set_stylebox("separator", "HSeparator", flat(border))
+	t.set_stylebox("separator", "VSeparator", flat(border))
+	for type in ["VScrollBar", "HScrollBar"]:
+		t.set_stylebox("grabber", type, flat(Color("c5c5c5"), 3))
+		t.set_stylebox("grabber_highlight", type, flat(Color("a4a4a4"), 3))
+		t.set_stylebox("grabber_pressed", type, flat(Color("878787"), 3))
+	t.set_type_variation("DesktopApplyButton", "Button")
+	var primary_colors := {"normal": DESKTOP_ACCENT, "hover": Color("0056a5"), "pressed": Color("004b91")}
+	for state in primary_colors:
+		var fill: Color = primary_colors[state]
+		t.set_stylebox(state, "DesktopApplyButton", flat(fill, 4, fill, 14, 6))
+	t.set_stylebox("focus", "DesktopApplyButton", flat(Color.TRANSPARENT, 4, Color("80b8ef")))
+	for state in ["font_color", "font_hover_color", "font_focus_color", "font_pressed_color", "font_hover_pressed_color"]:
+		t.set_color(state, "DesktopApplyButton", DESKTOP_SURFACE)
 	return t
 
 static func make_separator() -> StyleBoxFlat:

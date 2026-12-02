@@ -12,13 +12,15 @@ var rows := VBoxContainer.new()
 var error_label := Label.new()
 var preview := TextureRect.new()
 var selected_layers: Array[CheckBox] = []
+var append_layers := false
 
-func setup(reader: RefCounted, path: String) -> void:
-	title = "PSD 骨骼匹配 · " + path.get_file()
-	ok_button_text = "导入角色"
+func setup(reader: RefCounted, path: String, append_to_project: bool = false) -> void:
+	append_layers = append_to_project
+	title = ("添加 PSD 图层 · " if append_layers else "PSD 骨骼匹配 · ") + path.get_file()
+	ok_button_text = "添加图层" if append_layers else "导入角色"
 	cancel_button_text = "取消"
 	dialog_hide_on_ok = false
-	entries = Mapper.assign(reader.layers, rig)
+	entries = reader.layers.duplicate(true) if append_layers else Mapper.assign(reader.layers, rig)
 	var content := VBoxContainer.new()
 	content.add_theme_constant_override("separation", 8)
 	add_child(content)
@@ -33,6 +35,7 @@ func setup(reader: RefCounted, path: String) -> void:
 		picker.add_item(Rig.rig_name(key))
 		picker.set_item_metadata(picker.item_count - 1, key)
 	header.add_child(picker)
+	picker.visible = not append_layers
 	picker.item_selected.connect(func(index: int) -> void:
 		rig = str(picker.get_item_metadata(index))
 		entries = Mapper.assign(entries, rig)
@@ -103,6 +106,7 @@ func rebuild() -> void:
 			entry.visible = value
 			update_preview())
 		row.add_child(visible_check)
+		if append_layers: continue
 		var role_picker := OptionButton.new()
 		role_picker.custom_minimum_size.x = 118
 		role_picker.fit_to_longest_item = false
@@ -143,7 +147,7 @@ func confirm_mapping() -> void:
 	for entry in entries:
 		if not entry.get("include", true): continue
 		var role := str(entry.get("role", ""))
-		if not role.is_empty() and used.has(role):
+		if not append_layers and not role.is_empty() and used.has(role):
 			error_label.text = "骨骼部位重复：" + Rig.role_title(role)
 			return
 		used[role] = true

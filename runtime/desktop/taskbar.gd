@@ -55,8 +55,17 @@ static func watch_menu(handle: int, menu_handle: int) -> bool:
 static func clicked_outside_menu(handle: int) -> bool:
 	return _operate(handle, 10) == 1
 
-static func watch_keys(handle: int, enabled: bool) -> bool:
-	return _operate(handle, 11, int(enabled)) == 1
+static func watch_keys(handle: int, enabled: bool, typing: bool = false, focused: bool = false) -> bool:
+	return _operate(handle, 11, int(enabled) | (2 if typing else 0) | (4 if typing and focused else 0)) == 1
+
+static func typing_activity(handle: int) -> int:
+	return _operate(handle, 19)
+
+static func watch_desk_key(handle: int, key: int, index: int) -> void:
+	if key > 0 and index >= 0 and index < 24: _operate(handle, 20, key | (index << 8))
+
+static func desk_key_pulses(handle: int) -> int:
+	return _operate(handle, 21)
 
 static func watch_key(handle: int, key: int) -> void:
 	_operate(handle, 12, key)
