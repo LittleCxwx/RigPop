@@ -4,47 +4,40 @@
 
 English | [简体中文](README_ZH.md)
 
-A Windows desktop editor for pixel-art characters, animation, and desktop pets.
-Create a character once, then export it as a Godot character package or a standalone Windows desktop pet.
+A Windows editor for drawing, rigging, and animating pixel-art characters. Create a
+character in one project and export it as a Godot character package or a standalone Windows desktop pet.
 
-RigPop is an early-stage demo. The application interface is currently in Simplified Chinese.
+RigPop is an early-stage demo with a Simplified Chinese interface.
 
-## Features
+[Download for Windows](#download) · [User guide](docs/user_guide.md) · [Build from source](#development)
 
-- Create characters from individual body parts or complete sprite frames.
-- Start from a three-head-tall stick figure with separate limbs and optional accessories, or create a typing cat.
-- Import layered PSD artwork with assembly preview, adjustable rig matching, original positions, and source preservation.
-- Edit pixels and palettes, import images, and slice regular sprite sheets.
-- Animate with position and rotation keyframes, texture changes, and layered tracks.
-- Bind child parts to parent layers and pin the base of accessories so scarves and tails can sway when a character moves.
-- Add procedural dust, hearts, and sparkles to actions or desktop shortcuts. Preview and adjust their position, color, spread, and density.
-- Configure keyboard and mouse bindings, with separate game and desktop previews.
-- Run a desktop pet from the system tray. Background controls let the foreground app keep its keyboard input, focus mode lets you control the pet, and fixed mode locks its position and lets mouse clicks pass through.
-- Assign persistent expressions or poses to keys, set state-specific actions, or lock movement and jumping while seated. One-shot actions finish before accepting new pet commands.
-- Save editable projects as portable JSON and PNG files.
-- Export editable projects, Godot character packages, and Windows desktop pet bundles.
-- Draw or import a custom icon for the exported desktop pet.
+![RigPop's layered pixel canvas with the character preview, layer list, and timeline](docs/screenshots/pixel-canvas.png)
+
+*The layered pixel canvas on the `main` branch.*
 
 ## Download
 
-Download the **0.1.3 Windows demo**. [RigPop-0.1.3-win64.zip](https://github.com/LittleCxwx/RigPop/releases/download/v0.1.3/RigPop-0.1.3-win64.zip) · [Release notes and checksum](https://github.com/LittleCxwx/RigPop/releases/tag/v0.1.3)
+**Public Windows demo (v0.1.3)** · [Download ZIP](https://github.com/LittleCxwx/RigPop/releases/download/v0.1.3/RigPop-0.1.3-win64.zip) · [Release notes and checksum](https://github.com/LittleCxwx/RigPop/releases/tag/v0.1.3) · [v0.1.3 user guide](https://github.com/LittleCxwx/RigPop/blob/v0.1.3/docs/user_guide.md)
 
-1. Extract the entire archive into a writable folder.
-2. Run `RigPop.exe`.
-3. Keep `RigPop.pck`, `rigpop_windows.dll`, `platform/`, `hosts/`, `helpers/`, and the license files alongside the application.
+Extract the entire ZIP into a writable folder and run `RigPop.exe` from the extracted folder.
+The portable build runs on Windows 10/11 x64 with a graphics driver that supports OpenGL 3.3.
+It does not require Godot or Python.
 
-The portable application does not require Godot, Python, or developer tools.
-The automatically generated **Source code** archives contain the development project.
+**Development version (`main`).** The layered pixel canvas, mesh deformation keyframes, and
+pendulum physics simulator are available when you build from `main`. [Build instructions](docs/build_and_release.md)
 
-**Requirements:** Windows 10/11 x64 and a graphics driver supporting OpenGL 3.3.
+## Features on the main branch
+
+- **Draw and import.** Work on individual layers in the pixel canvas, import layered PSD files, or slice sprite sheets. Start from a stick figure or typing cat template.
+- **Rig and animate.** Bind parent and child parts, animate transforms and mesh deformation with keyframes, and draw or swap artwork frame by frame.
+- **Simulate physics and effects.** Anchor accessories with mesh glue and tune individual segments in a live pendulum preview. Add procedural particles to actions and desktop-pet shortcuts.
+- **Preview and export.** Test keyboard and mouse controls in the game and desktop previews. Export editable projects, Godot character packages, or Windows desktop pets with custom icons.
 
 ## Getting Started
 
-Create a character from a template or import your own artwork, edit its parts and animations,
-then preview or export it from the workspace.
-
-New projects are saved in the current Windows user's `%APPDATA%\Godot\app_userdata\RigPop\editor` folder. Open it using the folder icon in the character library. Projects from earlier versions remain accessible from their original location. Personal projects stay outside the Windows release package.
-Keep each project's JSON and PNG assets together when moving it to another computer.
+Choose a character template or import artwork, edit the layers and animation on the timeline,
+then preview the result before exporting. Use the folder icon in the character library to find your local projects.
+Keep each project's JSON and PNG files together when moving it to another computer.
 
 See the [user guide](docs/user_guide.md) for the editing and export workflows.
 
@@ -56,7 +49,7 @@ Use **Godot 4.7.2 stable, standard edition**.
 2. Import the root `project.godot` in Godot and wait for resource import to finish.
 3. Press **F5** to run the application.
 
-Windows builds also require PowerShell 7 and Python 3 for the template downloader.
+Windows builds also require PowerShell 7 and Python 3.12.
 See [Build and Release](docs/build_and_release.md) for build commands and packaging.
 
 ## Documentation

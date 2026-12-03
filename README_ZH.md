@@ -4,46 +4,37 @@
 
 [English](README.md) | 简体中文
 
-面向像素角色、动画与桌宠创作的 Windows 桌面编辑器。
-在同一个工程中制作角色，导出 Godot 角色包或可独立运行的 Windows 桌宠。
+在 Windows 上绘制像素角色、绑定部件和制作动画。一个角色工程可导出为 Godot 角色包，
+也可导出为独立运行的 Windows 桌宠。
 
-RigPop 当前为早期 Demo，应用界面使用简体中文。
+RigPop 目前是早期演示版，界面使用简体中文。
 
-## 功能
+[下载 Windows 版](#下载) · [使用说明](docs/user_guide.md) · [从源码构建](#开发)
 
-- 使用独立部件或完整精灵帧创建角色。
-- 内置三头身火柴人和敲键猫模板。火柴人可单独绘制各段四肢并替换服装与配饰。
-- 导入 PSD 分层素材，预览并调整骨骼匹配，保留原画位置与源文件。
-- 编辑像素与色板，导入图片并切分规则图集。
-- 使用位置、旋转关键帧、逐帧换图和叠加轨道制作动画。
-- 绑定父子部件并固定配饰根部，让围巾和尾巴随角色运动自然摆动。
-- 为动作或桌宠快捷键添加程序绘制的尘粒、爱心和闪星，实时预览并调整位置、颜色、扩散和密度。
-- 配置键鼠绑定，分别进行游戏试演与桌宠试演。
-- 桌宠可从系统托盘控制。普通模式支持后台动作和移动，前台应用可继续打字。聚焦模式接收桌宠控制，固定模式锁住位置并允许鼠标穿透。
-- 用按键切换持续表情或姿势，为不同状态设置专属动作，或在坐下时限制移动和跳跃。一次性动作播完后再接收新指令。
-- 将可编辑工程保存为可迁移的 JSON 与 PNG 文件。
-- 导出可编辑工程、Godot 角色包和 Windows 桌宠目录包。
-- 绘制或导入 Windows 桌宠的自定义图标。
+![RigPop 的分层像素画板，显示角色预览、图层列表和时间轴](docs/screenshots/pixel-canvas.png)
+
+*`main` 分支的分层像素画板。*
 
 ## 下载
 
-下载 **0.1.3 Windows 便携版**。[RigPop-0.1.3-win64.zip](https://github.com/LittleCxwx/RigPop/releases/download/v0.1.3/RigPop-0.1.3-win64.zip) · [发布说明与校验值](https://github.com/LittleCxwx/RigPop/releases/tag/v0.1.3)
+**公开 Windows 演示版（v0.1.3）** · [下载 ZIP](https://github.com/LittleCxwx/RigPop/releases/download/v0.1.3/RigPop-0.1.3-win64.zip) · [发布说明与校验值](https://github.com/LittleCxwx/RigPop/releases/tag/v0.1.3) · [v0.1.3 使用说明](https://github.com/LittleCxwx/RigPop/blob/v0.1.3/docs/user_guide.md)
 
-1. 将整个压缩包解压到可写文件夹。
-2. 双击 `RigPop.exe`。
-3. 保留程序旁的 `RigPop.pck`、`rigpop_windows.dll`、`platform/`、`hosts/`、`helpers/` 和许可证文件。
+将整个 ZIP 解压到可写文件夹，然后在解压目录中双击 `RigPop.exe`。
+便携版适用于 Windows 10/11 x64，显卡驱动须支持 OpenGL 3.3，无需安装 Godot 或 Python。
 
-便携版不需要安装 Godot、Python 或开发工具。
-页面自动生成的 **Source code** 压缩包用于源码开发。
+**开发版（`main`）。** 分层像素画板、网格形变关键帧和垂摆物理模拟可通过构建 `main` 分支体验。 [构建说明](docs/build_and_release.md)
 
-**运行要求：** Windows 10/11 x64，显卡驱动支持 OpenGL 3.3。
+## main 分支功能
+
+- **绘制与导入。** 在分层像素画板上逐层绘制，导入 PSD 图层或切分精灵图集，也可以从火柴人或敲键猫模板开始。
+- **绑定与动画。** 绑定父子部件，用关键帧编辑变换和网格形变，也可以逐帧绘制或替换图片。
+- **物理与特效。** 用网格胶水固定配饰根部，在垂摆预览中调节各段物理，并为动作或桌宠快捷键添加程序粒子特效。
+- **试演与导出。** 在游戏或桌宠试演中验证键鼠控制，导出可编辑工程、Godot 角色包或带自定义图标的 Windows 桌宠。
 
 ## 开始使用
 
-从模板创建角色或导入自己的图片，在工作区编辑部件与动作，再进行试演或导出。
-
-新工程默认保存在当前 Windows 用户的 `%APPDATA%\Godot\app_userdata\RigPop\editor` 中，可通过角色库的文件夹图标打开。旧工程仍可从原位置打开。Windows 发布包只带内置模板，个人存档保留在本机。
-迁移到其他电脑时，请将每个工程的 JSON 和 PNG 素材一起搬移。
+选择角色模板或导入美术素材，在时间轴上编辑图层和动作，试演后再导出。点击角色库的文件夹图标即可找到本机工程。
+迁移到其他电脑时，把工程的 JSON 和 PNG 素材一起搬移。
 
 详细的编辑与导出操作见 [使用说明](docs/user_guide.md)。
 
@@ -55,7 +46,7 @@ RigPop 当前为早期 Demo，应用界面使用简体中文。
 2. 在 Godot 中导入根目录 `project.godot`，等待资源导入完成。
 3. 按 **F5** 运行应用。
 
-构建 Windows 程序还需要 PowerShell 7，以及供模板下载脚本使用的 Python 3。
+构建 Windows 程序还需要 PowerShell 7 和 Python 3.12。
 构建命令与打包步骤见 [构建与发布](docs/build_and_release.md)。
 
 ## 文档
