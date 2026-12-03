@@ -78,7 +78,7 @@ static func grid(mesh: Dictionary) -> Dictionary:
 	grids[size] = {"uv": uv, "triangles": triangles}
 	return grids[size]
 
-static func vertices(part: Dictionary, size: Vector2, bend: Dictionary = {}) -> PackedVector2Array:
+static func vertices(part: Dictionary, size: Vector2, bend: Dictionary = {}, frame_offsets: Dictionary = {}) -> PackedVector2Array:
 	var mesh: Dictionary = part.mesh
 	var pivot := vector(part.pivot)
 	var positions := PackedVector2Array()
@@ -86,6 +86,8 @@ static func vertices(part: Dictionary, size: Vector2, bend: Dictionary = {}) -> 
 		positions.append(uv * size - pivot)
 	for key in mesh.offsets:
 		positions[int(key)] += vector(mesh.offsets[key]) * size
+	for key in frame_offsets:
+		positions[int(key)] += vector(frame_offsets[key]) * size
 	if not bend.is_empty():
 		for i in positions.size():
 			if not fixed_vertex(mesh, i): positions[i] = Bending.deform(positions[i], bend)
@@ -125,7 +127,7 @@ static func barycentric(point: Vector2, a: Vector2, b: Vector2, c: Vector2) -> V
 	var w := ab.cross(point - a) / area
 	return Vector3(1.0 - v - w, v, w)
 
-static func add_vertex(mesh: Dictionary, point: Vector2) -> int:
+static func add_vertex(mesh: Dictionary, point: Vector2, frame_offsets: Array[Dictionary] = []) -> int:
 	var layout := grid(mesh)
 	var uv: PackedVector2Array = layout.uv.duplicate()
 	if uv.size() >= MAX_VERTICES or point != point.clamp(Vector2.ZERO, Vector2.ONE): return -1
@@ -135,7 +137,8 @@ static func add_vertex(mesh: Dictionary, point: Vector2) -> int:
 	uv.append(point)
 	var new_triangles := PackedInt32Array()
 	var split := false
-	var offset := Vector2.ZERO
+	var face := PackedInt32Array()
+	var blend := Vector3.ZERO
 	var indices: PackedInt32Array = layout.triangles
 	for i in range(0, indices.size(), 3):
 		var a := indices[i]
@@ -148,15 +151,22 @@ static func add_vertex(mesh: Dictionary, point: Vector2) -> int:
 		for edge in [Vector2i(a, b), Vector2i(b, c), Vector2i(c, a)]:
 			append_face(new_triangles, uv, edge.x, edge.y, new_index)
 		split = true
-		offset = (vector(mesh.offsets.get(str(a), [0, 0])) * weights.x
-			+ vector(mesh.offsets.get(str(b), [0, 0])) * weights.y
-			+ vector(mesh.offsets.get(str(c), [0, 0])) * weights.z)
+		face = PackedInt32Array([a, b, c])
+		blend = weights
 	if not split: return -1
 	write_topology(mesh, uv, new_triangles)
-	if not offset.is_zero_approx(): mesh.offsets[str(new_index)] = [offset.x, offset.y]
+	var all_offsets := frame_offsets.duplicate()
+	all_offsets.append(mesh.offsets)
+	for values in all_offsets:
+		var offset := Vector2.ZERO
+		for i in 3: offset += vector(values.get(str(face[i]), [0, 0])) * blend[i]
+		if not offset.is_zero_approx():
+			var limit := 1.0 if is_same(values, mesh.offsets) else 2.0
+			offset = offset.clamp(Vector2.ONE * -limit, Vector2.ONE * limit)
+			values[str(new_index)] = [offset.x, offset.y]
 	return new_index
 
-static func remove_vertex(mesh: Dictionary, index: int) -> bool:
+static func remove_vertex(mesh: Dictionary, index: int, frame_offsets: Array[Dictionary] = []) -> bool:
 	var layout := grid(mesh)
 	var uv: PackedVector2Array = layout.uv.duplicate()
 	if index < 0 or index >= uv.size(): return false
@@ -198,13 +208,15 @@ static func remove_vertex(mesh: Dictionary, index: int) -> bool:
 	for i in kept.size():
 		if kept[i] > index: kept[i] -= 1
 	uv.remove_at(index)
+	var all_offsets := frame_offsets.duplicate()
 	for field in ["offsets", "pins", "weights", "fixed"]:
-		if not mesh.has(field): continue
-		var values := {}
-		for key in mesh[field]:
+		if mesh.has(field): all_offsets.append(mesh[field])
+	for values in all_offsets:
+		var shifted := {}
+		for key in values:
 			var id := int(key)
-			if id != index: values[str(id - int(id > index))] = mesh[field][key]
-		mesh[field] = values
+			if id != index: shifted[str(id - int(id > index))] = values[key]
+		values.assign(shifted)
 	write_topology(mesh, uv, kept)
 	return true
 
@@ -362,13 +374,17 @@ static func root_overlap(source: Dictionary, target: Dictionary, source_image: I
 	var used := source_image.get_used_rect()
 	var rect := Rect2(Vector2(used.position) - vector(source.pivot), used.size)
 	var cutoff := pin + maxf(1.0, (Bending.extent(rect, axis) - pin) * 0.12)
+	var path := Bending.path_profile(spring.get("path", []), source_image.get_size(), vector(source.pivot), spring.get("sections", []))
 	for key in pins.keys():
-		if points[int(key)].dot(axis) > cutoff: pins.erase(key)
+		if path.is_empty():
+			if points[int(key)].dot(axis) > cutoff: pins.erase(key)
+		elif Bending.section_distance(points[int(key)], path) > maxf(1.0, float(path.length) * 0.12):
+			pins.erase(key)
 	return pins
 
-static func move_vertex(mesh: Dictionary, index: int, delta: Vector2, pixel_size: Vector2 = Vector2.ZERO) -> void:
+static func move_vertex(mesh: Dictionary, index: int, delta: Vector2, pixel_size: Vector2 = Vector2.ZERO) -> bool:
 	var key := str(index)
-	if fixed_vertex(mesh, index) or glue_weight(mesh, key) > 0.0 or delta.is_zero_approx(): return
+	if fixed_vertex(mesh, index) or glue_weight(mesh, key) > 0.0 or delta.is_zero_approx(): return false
 	var layout := grid(mesh)
 	var uv: PackedVector2Array = layout.uv
 	var indices: PackedInt32Array = layout.triangles
@@ -391,9 +407,23 @@ static func move_vertex(mesh: Dictionary, index: int, delta: Vector2, pixel_size
 		var after := (b - position - movement).cross(c - position - movement)
 		if after < minimum and after < before:
 			fraction = minf(fraction, clampf((before - minimum) / (before - after), 0.0, 1.0))
-	if pixel_size != Vector2.ZERO and fraction < 1.0: return
+	if pixel_size != Vector2.ZERO and fraction < 1.0: return false
 	var adjusted := original + movement * fraction
-	if not adjusted.is_equal_approx(original): mesh.offsets[key] = [adjusted.x, adjusted.y]
+	if adjusted.is_equal_approx(original): return false
+	mesh.offsets[key] = [adjusted.x, adjusted.y]
+	return true
+
+static func valid_points(values: Variant, count: int, minimum: float, maximum: float) -> bool:
+	if not values is Dictionary or values.size() > count: return false
+	for key in values:
+		if not key is String or not key.is_valid_int() or int(key) < 0 or int(key) >= count or str(int(key)) != key:
+			return false
+		var pair = values[key]
+		if not pair is Array or pair.size() != 2: return false
+		for value in pair:
+			if value is not int and not value is float: return false
+			if not is_finite(value) or value < minimum or value > maximum: return false
+	return true
 
 static func target_cycle(parts: Dictionary, source: String, target: String) -> bool:
 	var visited := {source: true}
@@ -420,16 +450,7 @@ static func valid(mesh: Variant) -> bool:
 	if not strength is int and not strength is float: return false
 	if not is_finite(strength) or strength < 0 or strength > 1: return false
 	for field in ["offsets", "pins"]:
-		var values = mesh.get(field)
-		if not values is Dictionary or values.size() > count: return false
-		for key in values:
-			if not key is String or not key.is_valid_int() or int(key) < 0 or int(key) >= count or str(int(key)) != key:
-				return false
-			var pair = values[key]
-			if not pair is Array or pair.size() != 2: return false
-			for value in pair:
-				if not value is int and not value is float: return false
-				if not is_finite(value) or value < (0 if field == "pins" else -1) or value > 1: return false
+		if not valid_points(mesh.get(field), count, 0.0 if field == "pins" else -1.0, 1.0): return false
 	var weights = mesh.get("weights", {})
 	if not weights is Dictionary or weights.size() > mesh.pins.size(): return false
 	for key in weights:

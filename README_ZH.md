@@ -70,7 +70,7 @@ RigPop 当前为早期 Demo，应用界面使用简体中文。
 ## 参与贡献
 
 通过 [GitHub Issues](https://github.com/LittleCxwx/RigPop/issues) 报告问题或讨论改动。
-提交代码前请阅读 [Agent.md](Agent.md) 和 [开发指南](docs/development.md)。
+提交代码前请阅读 [AGENTS.md](AGENTS.md) 和 [开发指南](docs/development.md)。
 
 ## 许可证
 

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: windows-release-${{ github.ref }}
@@ -49,21 +49,7 @@ jobs:
           $info = Get-Content build/build_info.json -Raw | ConvertFrom-Json
           if ($env:GITHUB_REF_NAME -cne "v$($info.version)") { throw "Built version '$($info.version)' does not match release tag '$env:GITHUB_REF_NAME'." }
       - name: Test source
-        run: |
-          & $env:RIGPOP_GODOT --headless --path . --script tests/adventurer_test.gd
-          if ($LASTEXITCODE -ne 0) { throw "Adventurer template tests failed." }
-          & ./build/psd-venv/Scripts/python.exe tools/psd/test_import.py
-          if ($LASTEXITCODE -ne 0) { throw "PSD decoder tests failed." }
-          & $env:RIGPOP_GODOT --headless --path . --script tests/rig_import_test.gd
-          if ($LASTEXITCODE -ne 0) { throw "Rig import tests failed." }
-          & $env:RIGPOP_GODOT --headless --path . --script tests/run_tests.gd
-          if ($LASTEXITCODE -ne 0) { throw "Source tests failed." }
-          & $env:RIGPOP_GODOT --headless --path . --script tests/part_interaction_test.gd
-          if ($LASTEXITCODE -ne 0) { throw "Part interaction tests failed." }
-          & $env:RIGPOP_GODOT --headless --path . --script tests/pixel_frames_test.gd
-          if ($LASTEXITCODE -ne 0) { throw "Pixel frame tests failed." }
-          & $env:RIGPOP_GODOT --headless --path . --script tests/animation_interaction_test.gd
-          if ($LASTEXITCODE -ne 0) { throw "Animation interaction tests failed." }
+        run: ./tools/test.ps1 -Godot $env:RIGPOP_GODOT
       - name: Package portable application
         run: ./tools/package.ps1
       - name: Test extracted application without source files
@@ -74,10 +60,27 @@ jobs:
           path: |
             build/RigPop-*-win64.zip
             build/SHA256SUMS.txt
+            build/build_info.json
             build/release-verification.json
           if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: RigPop-windows-x64
+          path: build
       - name: Publish demo release
-        if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

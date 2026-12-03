@@ -1,8 +1,9 @@
 extends Control
 
 const Character = preload("res://core/character.gd")
-const ArtMesh = preload("res://core/art_mesh.gd")
-const Bending = preload("res://core/accessory_glue.gd")
+const WorkspaceControls = preload("res://editor/workspace_controls.gd")
+const MeshEditing = preload("res://editor/mesh_editing.gd")
+const AssetImport = preload("res://editor/asset_import.gd")
 const Store = preload("res://services/project_store.gd")
 const Templates = preload("res://services/templates.gd")
 const DesktopStates = preload("res://core/desktop_states.gd")
@@ -11,9 +12,6 @@ const DesktopProfiles = preload("res://core/desktop_profiles.gd")
 const DesktopProfilesDialog = preload("res://editor/desktop_profiles_dialog.gd")
 const Presets = preload("res://core/presets.gd")
 const Rig = preload("res://core/rig.gd")
-const PsdReader = preload("res://services/psd_reader.gd")
-const PsdMapper = preload("res://services/psd_mapper.gd")
-const PsdImportDialog = preload("res://editor/psd_import_dialog.gd")
 const PetProjectImport = preload("res://services/pet_project_import.gd")
 const PresetStore = preload("res://services/preset_store.gd")
 const History = preload("res://core/history.gd")
@@ -26,6 +24,9 @@ const LIBRARY_TEMPLATES := {"oc": "火柴人 · 三头身底模", "typing_cat": 
 
 var doc: RefCounted
 var history := History.new()
+var controls: WorkspaceControls
+var mesh_editing := MeshEditing.new(self)
+var asset_import := AssetImport.new(self)
 var selected := "head"
 var action_id := "idle"
 var frame := 0
@@ -33,7 +34,12 @@ var playing := false
 var clock := 0.0
 var playback_rate := 1.0
 var mode := 0
-var key_edit := false
+var key_edit := false:
+	set(value):
+		key_edit = value
+		if is_instance_valid(key_edit_button): key_edit_button.set_pressed_no_signal(value)
+		if is_instance_valid(stage): stage.section_key_edit = value
+var playback_physics := true
 var pixel_frame_edit := true
 var before: Dictionary = {}
 var drag_remainders := {}
@@ -54,12 +60,14 @@ var timeline: Control
 var stage_stack: Control
 var canvas_tool_rail: Control
 var stage_tools: Control
+var rig_canvas_tools: HBoxContainer
 var pixel_tools: Control
 var game_container: SubViewportContainer
 var game_world: Node2D
 var game_viewport: SubViewport
 var mode_buttons: Array[Button] = []
 var action_picker: OptionButton
+var key_edit_button: Button
 var library_picker: OptionButton
 var status: Label
 var title_label: Label
@@ -88,6 +96,7 @@ func _ready() -> void:
 		get_tree().change_scene_to_file.call_deferred("res://runtime/desktop/pet.tscn")
 		return
 	theme = ThemeKit.make()
+	controls = WorkspaceControls.new(theme, flush_field)
 	inspector_panel = InspectorPanel.new(self)
 	get_tree().auto_accept_quit = false
 	var verify := "--verify-install" in OS.get_cmdline_user_args()
@@ -116,161 +125,6 @@ func _ready() -> void:
 		notify("本机存档目录不可写，请使用另存为选择可写目录", true)
 	resized.connect(responsive)
 	responsive()
-
-func label(text: String, font_size: int = 13, color: Color = ThemeKit.INK_2) -> Label:
-	var l := Label.new()
-	l.text = text
-	l.add_theme_font_size_override("font_size", font_size)
-	l.add_theme_color_override("font_color", color)
-	l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	resize_label(l)
-	return l
-
-## 开了省略号的 Label 最小宽度只有 1 px，改完文本必须同步最小宽度，
-## 否则它会被容器压成一条竖线（顶栏文档名踩过这个坑）。
-func resize_label(l: Label, cap: float = 240.0) -> void:
-	var size: int = l.get_theme_font_size("font_size")
-	if size <= 0: size = 13
-	var f: Font = theme.default_font
-	if l.has_theme_font_override("font") and l.get_theme_font("font") != null:
-		f = l.get_theme_font("font")
-	l.custom_minimum_size.x = minf(cap, f.get_string_size(
-			l.text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x + 8)
-
-## 分区小标题：11 px、600 字重、加一点字距，只靠这点差异建立层级。
-func heading(parent: Node, text: String) -> Label:
-	var l := label(text, 11, ThemeKit.MUTED)
-	l.add_theme_font_override("font", ThemeKit.font(ThemeKit.W_TITLE, 1))
-	l.custom_minimum_size.x = 0
-	parent.add_child(l)
-	return l
-
-func button(parent: Node, text: String, callback: Callable, icon: String = "") -> Button:
-	var b := Button.new()
-	b.text = text
-	b.custom_minimum_size.y = 30
-	b.focus_mode = Control.FOCUS_ALL
-	b.add_theme_font_override("font", ThemeKit.font(ThemeKit.W_LABEL))
-	if not icon.is_empty():
-		b.icon = Icons.get_icon(icon, 17)
-	b.pressed.connect(func() -> void:
-		flush_field()
-		callback.call())
-	parent.add_child(b)
-	return b
-
-func tool_button(parent: Node, icon: String, tip: String, callback: Callable) -> Button:
-	var b := button(parent, "", callback, icon)
-	b.custom_minimum_size = Vector2(28, 28)
-	b.tooltip_text = tip
-	return b
-
-## 实心主按钮：全屏只有它用墨色底，一眼知道"下一步点这个"。
-func primary_button(parent: Node, text: String, callback: Callable) -> Button:
-	var b := button(parent, text, callback)
-	style_primary(b)
-	return b
-
-## 把任意按钮改成实心主按钮的样子（对话框确认键复用同一套皮肤）。
-func style_primary(b: Button) -> void:
-	var ink_text := Color("f6f3fb")
-	for state in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
-		b.add_theme_color_override(state, ink_text)
-	b.add_theme_stylebox_override("normal", ThemeKit.flat(ThemeKit.INK, 3, Color.TRANSPARENT, 13, 5))
-	b.add_theme_stylebox_override("hover", ThemeKit.flat(Color("342e40"), 3, Color.TRANSPARENT, 13, 5))
-	b.add_theme_stylebox_override("pressed", ThemeKit.flat(Color("141019"), 3, Color.TRANSPARENT, 13, 5))
-	b.add_theme_stylebox_override("disabled", ThemeKit.flat(ThemeKit.LINE_2, 3, Color.TRANSPARENT, 13, 5))
-
-## 对话框与列表里的描边按钮：有明确边界，避免在纸色底上糊成一片。
-func outline_button(parent: Node, text: String, callback: Callable, icon: String = "") -> Button:
-	var b := button(parent, text, callback, icon)
-	b.custom_minimum_size.y = 32
-	style_outline(b)
-	return b
-
-## 把任意按钮改成描边按钮的样子。
-func style_outline(b: Button) -> void:
-	b.add_theme_stylebox_override("normal", ThemeKit.flat(ThemeKit.SURFACE, 3, ThemeKit.LINE, 11, 5))
-	b.add_theme_stylebox_override("hover", ThemeKit.flat(ThemeKit.SURFACE, 3, ThemeKit.LINE_2, 11, 5))
-	b.add_theme_stylebox_override("pressed", ThemeKit.flat(ThemeKit.PAPER_2, 3, ThemeKit.LINE_2, 11, 5))
-
-## 侧栏里的"行为行"：左对齐、带图标，看起来像可点的列表项而不是按钮。
-func action_row(parent: Node, text: String, icon: String, callback: Callable) -> Button:
-	var b := button(parent, text, callback, icon)
-	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	b.icon_alignment = HORIZONTAL_ALIGNMENT_LEFT
-	b.custom_minimum_size.y = 30
-	return b
-
-## 顶栏模式页签：无边框，选中态只留一条 1.5 号的底线。
-func tab_button(parent: Node, text: String, callback: Callable) -> Button:
-	var b := Button.new()
-	b.text = text
-	b.toggle_mode = true
-	b.focus_mode = Control.FOCUS_NONE
-	b.custom_minimum_size = Vector2(0, 47)
-	b.add_theme_font_override("font", ThemeKit.font(ThemeKit.W_BODY))
-	b.add_theme_font_size_override("font_size", 13)
-	b.add_theme_color_override("font_color", ThemeKit.MUTED)
-	b.add_theme_color_override("font_hover_color", ThemeKit.INK_2)
-	b.add_theme_color_override("font_pressed_color", ThemeKit.INK)
-	b.add_theme_color_override("font_hover_pressed_color", ThemeKit.INK)
-	b.add_theme_stylebox_override("normal", tab_box(Color.TRANSPARENT))
-	b.add_theme_stylebox_override("hover", tab_box(ThemeKit.LINE_2))
-	b.add_theme_stylebox_override("pressed", tab_box(ThemeKit.INK))
-	b.add_theme_stylebox_override("hover_pressed", tab_box(ThemeKit.INK))
-	b.pressed.connect(func() -> void:
-		flush_field()
-		callback.call())
-	parent.add_child(b)
-	return b
-
-func tab_box(line: Color) -> StyleBoxFlat:
-	var s := ThemeKit.flat(Color.TRANSPARENT, 0, Color.TRANSPARENT, 13, 0)
-	s.border_width_bottom = 2
-	s.border_color = line
-	return s
-
-func expand(parent: Node) -> Control:
-	var c := Control.new()
-	c.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	parent.add_child(c)
-	return c
-
-func gap(parent: Node, height: int = 10) -> Control:
-	var c := Control.new()
-	c.custom_minimum_size.y = height
-	parent.add_child(c)
-	return c
-
-func margin(parent: Node, amount: int = 12) -> MarginContainer:
-	return inset(parent, amount, amount, amount, amount)
-
-func inset(parent: Node, left: int, right: int, top: int, bottom: int) -> MarginContainer:
-	var m := MarginContainer.new()
-	m.add_theme_constant_override("margin_left", left)
-	m.add_theme_constant_override("margin_right", right)
-	m.add_theme_constant_override("margin_top", top)
-	m.add_theme_constant_override("margin_bottom", bottom)
-	parent.add_child(m)
-	return m
-
-## 1 px 竖线，用来分组而不加边框。
-func rule_v(height: int = 16) -> Panel:
-	var p := Panel.new()
-	p.custom_minimum_size = Vector2(1, height)
-	p.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	p.add_theme_stylebox_override("panel", ThemeKit.flat(ThemeKit.LINE))
-	return p
-
-## 未保存小圆点：状态只用一个点表示，不写进标题。
-func mark_dot(size: int = 5, color: Color = ThemeKit.SIGNAL) -> Panel:
-	var p := Panel.new()
-	p.custom_minimum_size = Vector2(size, size)
-	p.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	p.add_theme_stylebox_override("panel", ThemeKit.flat(color, int(size / 2.0)))
-	return p
-
 
 func build_ui() -> void:
 	WorkspaceLayout.new(self).build()
@@ -421,20 +275,18 @@ func update_canvas(preserve_motion: bool = false) -> void:
 	game_container.visible = mode == 2
 	canvas_tool_rail.visible = mode != 2
 	stage_tools.visible = mode in [0, 3]
+	rig_canvas_tools.visible = stage.visible
 	pixel_tools.visible = mode == 1
 	for i in 4: mode_buttons[i].button_pressed = mode == i
 	stage.selected = selected
-	stage.update_view(doc.model, doc.textures, action_id, frame, preserve_motion)
+	stage.update_view(doc.model, doc.textures, action_id, frame, preserve_motion or playing)
 	var p := Character.find_part(doc.model, selected)
-	if not p.is_empty():
-		var asset := current_asset(p)
-		if doc.images.has(asset):
-			if pixel.image != doc.images[asset]: pixel.set_image(doc.images[asset])
-			var img: Image = doc.images[asset]
-			canvas_label.text = "%s × %s px  ·  %s%%" % [img.get_width(), img.get_height(), (pixel.zoom if mode == 1 else stage.zoom) * 100]
+	if mode == 1:
+		update_paint_board()
+		update_paint_label()
 	else:
-		pixel.set_image(null)
-		canvas_label.text = ""
+		var img: Image = doc.images.get(current_asset(p)) if not p.is_empty() else null
+		canvas_label.text = "%s × %s px  ·  %s%%" % [img.get_width(), img.get_height(), stage.zoom * 100] if img != null else ""
 	timeline.model = doc.model
 	timeline.clip = Character.find_action(doc.model, action_id)
 	timeline.frame = frame
@@ -448,9 +300,40 @@ func update_canvas(preserve_motion: bool = false) -> void:
 	timeline.queue_redraw()
 	frame_label.text = "%02d / %02d" % [frame + 1, int(timeline.clip.get("frames", 1))]
 	play_button.icon = Icons.get_icon("pause" if playing else "play", 17)
+	play_button.text = "暂停动作" if playing else "播放动作"
 
 func current_asset(p: Dictionary) -> String:
 	return str(Character.pose(Character.find_action(doc.model, action_id), p.id, frame).get("asset", p.asset))
+
+func update_paint_board(keep_selection: bool = false) -> void:
+	var clip := Character.find_action(doc.model, action_id)
+	var part := Character.find_part(doc.model, selected)
+	var asset := current_asset(part) if not part.is_empty() else ""
+	var editable: bool = not part.is_empty() and part.get("kind", "part") != "joint" and Character.visible_with_parent(doc.model, part, clip, frame)
+	pixel.set_board(doc.get_instance_id(), doc.model, doc.textures, stage.bounds,
+		action_id, frame, part, doc.images.get(asset) if editable else null, keep_selection)
+
+func update_paint_label() -> void:
+	var part := Character.find_part(doc.model, selected)
+	var name_text := str(part.get("name", "未选择图层"))
+	if pixel.image == null and not part.is_empty(): name_text += " · 不可绘制"
+	canvas_label.text = "%d%%  ·  %s" % [roundi(pixel.zoom * 100), name_text]
+	canvas_label.tooltip_text = name_text
+
+func refresh_pixel_stroke() -> void:
+	var part := Character.find_part(doc.model, selected)
+	if part.is_empty(): return
+	var asset := current_asset(part)
+	var texture: ImageTexture = pixel.texture
+	doc.textures[asset] = texture
+	pixel.board.invalidate_art(texture)
+	stored_dirty = true
+
+func finish_pixel_stroke() -> void:
+	var part := Character.find_part(doc.model, selected)
+	if not part.is_empty() and pixel.image != null:
+		doc.textures[current_asset(part)] = ImageTexture.create_from_image(pixel.image)
+	commit_change("像素笔画")
 
 func seek(value: int) -> void:
 	if frame == value and not playing and stage.view.action_id == action_id: return
@@ -461,9 +344,23 @@ func seek(value: int) -> void:
 	rebuild_inspector()
 
 func toggle_play() -> void:
+	var clip := Character.find_action(doc.model, action_id)
+	if clip.is_empty(): return
 	playing = not playing
-	clock = float(frame) / maxf(1, float(Character.find_action(doc.model, action_id).get("fps", 8)))
+	if playing:
+		if not clip.loop and frame >= int(clip.frames) - 1: frame = 0
+		stage.path_editing = false
+		stage.clear_preview()
+		stage.view.secondary.reset()
+	clock = float(frame) / maxf(1, float(clip.fps))
 	update_canvas()
+	rebuild_inspector()
+
+func set_playback_physics(value: bool) -> void:
+	playback_physics = value
+	stage.view.secondary.reset()
+	stage.view.refresh_effects()
+	stage.queue_redraw()
 
 func _process(delta: float) -> void:
 	if doc == null: return
@@ -479,12 +376,14 @@ func _process(delta: float) -> void:
 				playing = false
 				next = int(clip.frames) - 1
 			else: next %= int(clip.frames)
-			if next != frame:
+			if next != frame or not playing:
 				frame = next
 				update_canvas(playing)
+				if not playing: rebuild_inspector()
 			if playing and stage.visible:
 				stage.view.frame = fposmod(clock * float(clip.fps), float(clip.frames))
-				stage.view.refresh_motion(delta, Vector2.ZERO)
+				if playback_physics: stage.view.refresh_motion(delta, Vector2.ZERO)
+				else: stage.view.refresh_effects()
 				stage.queue_redraw()
 	if game_world != null:
 		game_world.enabled = mode == 2 and game_container.has_focus() and not is_instance_valid(bindings_dialog)
@@ -499,9 +398,8 @@ func begin_pixel_stroke() -> void:
 	if not pixel_frame_edit: return
 	var asset := prepare_frame_image()
 	if not asset.is_empty() and pixel.image != doc.images[asset]:
-		var pan: Vector2 = pixel.pan
-		pixel.set_image(doc.images[asset], true)
-		pixel.pan = pan
+		doc.textures[asset] = ImageTexture.create_from_image(doc.images[asset])
+		update_paint_board(true)
 
 func commit_change(text: String) -> void:
 	if before.is_empty(): return
@@ -519,7 +417,7 @@ func edit(text: String, callback: Callable) -> void:
 
 func update_title() -> void:
 	title_label.text = doc.model.name
-	resize_label(title_label, 200.0)
+	controls.resize_label(title_label, 200.0)
 	if dirty_dot != null: dirty_dot.visible = stored_dirty
 	get_window().title = "RigPop · %s%s" % [doc.model.name, " *" if stored_dirty else ""]
 	undo_button.disabled = history.undo_stack.is_empty()
@@ -584,11 +482,24 @@ func rotate_part(id: String, delta: float) -> void:
 	if key_edit and not clip.is_empty():
 		var old_clip := Character.find_action(before.model, action_id)
 		var pose := Character.pose(old_clip, id, frame)
-		pose.rotation = float(pose.get("rotation", 0.0)) + delta
-		Character.set_key(clip, id, frame, pose)
+		write_rotation_key(clip, id, pose, float(pose.get("rotation", 0.0)) + delta, absf(delta) > 180.0)
 	else:
 		part.rotation = float(initial.rotation) + delta
 	update_canvas()
+
+func write_rotation_key(clip: Dictionary, id: String, pose: Dictionary, angle: float, spin: bool = false) -> void:
+	pose.rotation = angle
+	pose.erase("rotation_spin")
+	if spin or absf(angle) > 180.0: pose.rotation_spin = true
+	Character.set_key(clip, id, frame, pose)
+
+func align_rotation_to_path(part: Dictionary) -> void:
+	var image: Image = doc.images.get(current_asset(part))
+	if image == null or not part.get("spring", {}).has("path"): return
+	var root := Character.vec(part.spring.path[0]) * Vector2(image.get_size()) - Character.vec(part.pivot)
+	edit("旋转圆心对齐轨迹根部", func() -> void:
+		move_rotation_pivot(part.id, root - Character.rotation_pivot(part)))
+	rebuild_inspector.call_deferred()
 
 func move_rotation_pivot(id: String, offset: Vector2) -> void:
 	var part := Character.find_part(doc.model, id)
@@ -633,193 +544,6 @@ func duplicate_layer_asset(id: String, asset: String, assets: Dictionary) -> Str
 		doc.images[path] = doc.images[asset].duplicate()
 	return assets[asset]
 
-func drag_vertex(id: String, index: int, offset: Vector2) -> void:
-	var part := Character.find_part(doc.model, id)
-	if not part.has("mesh"): return
-	var pixel_size := Vector2.ZERO
-	if stage.view.pixel_grid_enabled():
-		var pose := Character.pose(Character.find_action(doc.model, action_id), id, frame)
-		var image: Image = doc.images.get(pose.get("asset", part.asset))
-		if image != null: pixel_size = image.get_size()
-	ArtMesh.move_vertex(part.mesh, index, offset, pixel_size)
-	update_canvas()
-
-func create_mesh(part: Dictionary, density: int) -> void:
-	var image: Image = doc.images.get(part.asset)
-	if image == null or image.get_used_rect().size == Vector2i.ZERO:
-		notify("先绘制或导入像素，再生成网格。", true)
-		return
-	edit("生成三角网格", func() -> void: part.mesh = ArtMesh.for_image(image, density))
-	stage.set_tool("move")
-	stage.mesh_mode = true
-	stage.select_vertex(-1)
-	stage.queue_redraw()
-	rebuild_inspector.call_deferred()
-
-func show_physics_sections(part: Dictionary) -> void:
-	var image: Image = doc.images.get(part.asset)
-	if image == null or not image.get_used_rect().has_area():
-		notify("请先为部件添加贴图", true)
-		return
-	var spring: Dictionary = part.get("spring", {})
-	if (not part.has("mesh") or not spring.has("sections") or part.get("physics_pinned", false)
-			or not spring.get("enabled", false) or not spring.get("bend", false)):
-		edit("启用物理分段", func() -> void:
-			if not part.has("mesh"): part.mesh = ArtMesh.for_image(image, 10)
-			if spring.is_empty():
-				spring = Bending.spring_preset("ear" if part.get("role", "") in ["ear_l", "ear_r"] else "tail")
-				var size := image.get_used_rect().size
-				if size.y > size.x: spring.axis_angle = -90 if float(part.pivot[1]) > image.get_height() * 0.5 else 90
-			spring.enabled = true
-			spring.bend = true
-			spring.segments = clampi(int(spring.get("segments", 4)), 2, 8)
-			spring.sections = Bending.sections_for(spring, int(spring.segments))
-			part.spring = spring
-			part.physics_pinned = false)
-	stage.set_tool("move")
-	stage.mesh_mode = true
-	stage.glue_tool = false
-	stage.adding_vertex = false
-	stage.sections_mode = true
-	stage.queue_redraw()
-	inspector_panel.show_page("网格")
-
-func set_section_count(part: Dictionary, count: int) -> void:
-	edit("修改物理分段数量", func() -> void:
-		part.spring.segments = count
-		if part.spring.has("sections"):
-			if count > 1: part.spring.sections = Bending.sections_for(part.spring, count)
-			else: part.spring.erase("sections"))
-	rebuild_inspector.call_deferred()
-
-func edit_section_handle(id: String, index: int, field: String, value: float) -> void:
-	var part := Character.find_part(doc.model, id)
-	if part.is_empty(): return
-	match field:
-		"pin", "axis_angle": part.spring[field] = value
-		"end", "turn": part.spring.sections[index][field] = value
-	stage.view.queue_redraw()
-	stage.queue_redraw()
-
-func glue_section_root(part: Dictionary) -> void:
-	var target := Character.find_part(doc.model, str(part.get("parent", "")))
-	var source_image: Image = doc.images.get(part.asset)
-	var target_image: Image = doc.images.get(target.get("asset", ""))
-	if target.is_empty() or target_image == null or source_image == null or not part.has("mesh"): return
-	var parts := {}
-	for member in doc.model.parts: parts[member.id] = member
-	if ArtMesh.target_cycle(parts, part.id, target.id):
-		notify("这个目标会形成胶水循环", true)
-		return
-	var pins := ArtMesh.root_overlap(part, target, source_image, target_image, Character.transforms(doc.model, {}, 0))
-	if pins.is_empty():
-		notify("根部与父图层没有可黏合的重叠点", true)
-		return
-	edit("胶合物理根部", func() -> void:
-		part.mesh.target = target.id
-		part.mesh.pins = pins
-		part.mesh.erase("weights")
-		part.mesh.strength = 1.0
-		for key in pins:
-			if part.mesh.has("fixed"): part.mesh.fixed.erase(key))
-	rebuild_inspector.call_deferred()
-
-func set_mesh_target(part: Dictionary, target_id: String) -> void:
-	if target_id.is_empty():
-		edit("解除图层胶水", func() -> void:
-			part.mesh.target = ""
-			part.mesh.pins = {}
-			part.mesh.erase("weights"))
-	else:
-		var target := Character.find_part(doc.model, target_id)
-		var parts := {}
-		for candidate in doc.model.parts: parts[candidate.id] = candidate
-		if target.is_empty() or ArtMesh.target_cycle(parts, part.id, target_id):
-			notify("这个目标会形成胶水循环", true)
-			rebuild_inspector.call_deferred()
-			return
-		var pins := mesh_overlap(part, target)
-		if pins.is_empty():
-			notify("绑定姿势下没有覆盖两张图片的网格点。可调整图层位置或提高网格密度。", true)
-			rebuild_inspector.call_deferred()
-			return
-		edit("绑定重叠网格顶点", func() -> void:
-			var same_target: bool = part.mesh.target == target_id
-			var weights := {}
-			for key in pins: weights[key] = ArtMesh.glue_weight(part.mesh, key) if same_target else 0.0
-			part.mesh.target = target_id
-			part.mesh.pins = pins
-			part.mesh.weights = weights)
-	rebuild_inspector.call_deferred()
-
-func mesh_overlap(part: Dictionary, target: Dictionary) -> Dictionary:
-	if target.is_empty(): return {}
-	var source_image: Image = doc.images.get(part.asset)
-	var target_image: Image = doc.images.get(target.asset)
-	if source_image == null or target_image == null: return {}
-	return ArtMesh.overlap(part, target, source_image, target_image, Character.transforms(doc.model, {}, 0))
-
-func toggle_vertex_glue(id: String, index: int) -> void:
-	var part := Character.find_part(doc.model, id)
-	var key := str(index)
-	if part.mesh.pins.has(key):
-		edit("解除顶点黏合", func() -> void:
-			part.mesh.pins.erase(key)
-			if part.mesh.has("weights"): part.mesh.weights.erase(key))
-		return
-	var target := Character.find_part(doc.model, part.mesh.target)
-	var overlap := mesh_overlap(part, target)
-	if overlap.has(key):
-		edit("黏合重叠顶点", func() -> void: part.mesh.pins[key] = overlap[key])
-
-func paint_glue(id: String, points: PackedVector2Array, center: Vector2, radius: float, amount: float) -> void:
-	var part := Character.find_part(doc.model, id)
-	if not part.has("mesh"): return
-	if ArtMesh.paint_glue(part.mesh, points, center, radius, amount):
-		stage.view.queue_redraw()
-		stage.mesh_overlay.queue_redraw()
-
-func add_mesh_vertex(id: String, uv: Vector2) -> void:
-	var part := Character.find_part(doc.model, id)
-	if not part.has("mesh"): return
-	var revised: Dictionary = part.mesh.duplicate(true)
-	var index := ArtMesh.add_vertex(revised, uv)
-	if index < 0:
-		notify("此处无法加点，请在三角形内选择离现有顶点稍远的位置")
-		return
-	edit("添加网格顶点", func() -> void:
-		part.mesh = revised
-		if not revised.target.is_empty():
-			var pins := mesh_overlap(part, Character.find_part(doc.model, revised.target))
-			var key := str(index)
-			if pins.has(key):
-				revised.pins[key] = pins[key]
-				if not revised.has("weights"): revised.weights = {}
-				revised.weights[key] = 0.0)
-	stage.select_vertex(index)
-	notify("已添加网格顶点")
-
-func delete_mesh_vertex(id: String, index: int) -> void:
-	var part := Character.find_part(doc.model, id)
-	if not part.has("mesh"): return
-	var revised: Dictionary = part.mesh.duplicate(true)
-	if not ArtMesh.remove_vertex(revised, index):
-		notify("此顶点需要保留以维持贴图边界或有效三角形")
-		return
-	edit("删除网格顶点", func() -> void: part.mesh = revised)
-	stage.select_vertex(-1)
-
-func toggle_mesh_fixed(id: String, index: int) -> void:
-	var part := Character.find_part(doc.model, id)
-	if not part.has("mesh") or index < 0 or index >= ArtMesh.grid(part.mesh).uv.size(): return
-	edit("切换网格顶点固定", func() -> void:
-		var fixed: Dictionary = part.mesh.get("fixed", {})
-		var key := str(index)
-		if fixed.has(key): fixed.erase(key)
-		else: fixed[key] = true
-		part.mesh.fixed = fixed)
-	rebuild_inspector.call_deferred()
-
 func insert_key() -> void:
 	if selected.is_empty(): return
 	var clip := Character.find_action(doc.model, action_id)
@@ -848,7 +572,7 @@ func move_key(id: String, source: int, destination: int) -> void:
 	refresh_all()
 
 func set_zoom(amount: int) -> void:
-	if mode == 1: pixel.zoom = clampi(pixel.zoom + amount, 1, 32); pixel.queue_redraw()
+	if mode == 1: pixel.zoom_at(pixel.size * 0.5, amount)
 	else:
 		stage.auto_fit = false
 		stage.zoom = clampi(stage.zoom + amount, 1, 20)
@@ -926,11 +650,11 @@ func load_project(path: String) -> void:
 
 func file_selected(path: String) -> void:
 	if file_purpose == "open": guard(func() -> void: load_project(path))
-	elif file_purpose == "image": accept_image(path)
+	elif file_purpose == "image": asset_import.accept_image(path)
 	elif file_purpose == "replace": replace_image(path)
 	elif file_purpose == "frame_image": replace_image(path, true)
-	elif file_purpose == "psd": accept_psd(path)
-	elif file_purpose == "psd_layers": accept_psd(path, true)
+	elif file_purpose == "psd": asset_import.accept_psd(path)
+	elif file_purpose == "psd_layers": asset_import.accept_psd(path, true)
 	elif file_purpose == "pet_project": guard(func() -> void: import_pet_project(path))
 
 func show_new() -> void:
@@ -940,10 +664,10 @@ func show_new() -> void:
 	var col := VBoxContainer.new()
 	dialog.add_child(col)
 	for kind in LIBRARY_TEMPLATES:
-		outline_button(col, LIBRARY_TEMPLATES[kind], func() -> void: dialog.queue_free(); guard(func() -> void: new_character(kind)))
-	outline_button(col, "火柴人桌宠 · 绑定键盘或数位板", func() -> void: dialog.queue_free(); show_new_desktop_pet())
-	outline_button(col, "从 PSD 导入分层角色", func() -> void: dialog.queue_free(); guard(import_psd))
-	outline_button(col, "空白角色", func() -> void: dialog.queue_free(); guard(func() -> void: new_character("empty")))
+		controls.outline_button(col, LIBRARY_TEMPLATES[kind], func() -> void: dialog.queue_free(); guard(func() -> void: new_character(kind)))
+	controls.outline_button(col, "火柴人桌宠 · 绑定键盘或数位板", func() -> void: dialog.queue_free(); show_new_desktop_pet())
+	controls.outline_button(col, "从 PSD 导入分层角色", func() -> void: dialog.queue_free(); guard(asset_import.import_psd))
+	controls.outline_button(col, "空白角色", func() -> void: dialog.queue_free(); guard(func() -> void: new_character("empty")))
 	add_child(dialog)
 	dialog.popup_centered()
 	dialog.canceled.connect(dialog.queue_free)
@@ -1082,195 +806,6 @@ func delete_action() -> void:
 	frame = 0
 	refresh_all()
 
-func import_image() -> void:
-	file_purpose = "image"
-	file_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
-	file_dialog.filters = PackedStringArray(["*.png,*.jpg,*.jpeg,*.webp ; 图片或规则图集"])
-	file_dialog.title = "导入美术素材"
-	file_dialog.popup_centered()
-
-func import_psd(append_layers: bool = false) -> void:
-	file_purpose = "psd_layers" if append_layers else "psd"
-	file_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
-	file_dialog.filters = PackedStringArray(["*.psd ; Photoshop 分层文件"])
-	file_dialog.title = "向当前工程添加 PSD 图层" if append_layers else "从 PSD 新建角色"
-	file_dialog.popup_centered()
-
-## 读取 PSD、按骨骼模板自动匹配图层，然后让用户逐项确认后再装配。
-func accept_psd(path: String, append_layers: bool = false) -> void:
-	var reader := PsdReader.new()
-	var progress := AcceptDialog.new()
-	progress.title = "PSD 导入"
-	progress.dialog_text = "正在读取图层…"
-	progress.get_ok_button().hide()
-	progress.unresizable = true
-	add_child(progress)
-	progress.popup_centered(Vector2i(300, 100))
-	var worker := Thread.new()
-	var started := worker.start(reader.load_file.bind(path))
-	if started != OK:
-		progress.queue_free()
-		notify("无法启动 PSD 导入", true)
-		return
-	while worker.is_alive():
-		await get_tree().create_timer(0.05).timeout
-	var error: String = worker.wait_to_finish()
-	progress.queue_free()
-	if not error.is_empty():
-		notify(error, true)
-		return
-	var dialog := PsdImportDialog.new()
-	dialog.setup(reader, path, append_layers)
-	dialog.import_requested.connect(func(chosen: Array, rig: String) -> void:
-		if append_layers: append_psd_layers(path, reader.layers, chosen)
-		else: apply_psd(path, reader, chosen, rig))
-	add_child(dialog)
-	dialog.popup_centered(Vector2i(660, 480))
-
-func apply_psd(path: String, _reader: RefCounted, chosen: Array, rig: String) -> void:
-	var model := PsdMapper.build_model(chosen, rig, path.get_basename().get_file())
-	var candidate := Store.new()
-	candidate.model = model
-	for entry in chosen:
-		candidate.images["assets/%s.png" % entry.part_id] = entry.image
-	for preset in Presets.for_rig(rig):
-		var clip := Templates.apply_preset(model, preset)
-		if not clip.is_empty(): model.actions.append(clip)
-	if model.actions.is_empty(): model.actions = [Character.action("idle", "待机", 8)]
-	for binding in model.bindings:
-		if not str(binding.command).begins_with("move_") and Character.find_action(model, str(binding.command)).is_empty():
-			binding.command = str(model.actions[0].id)
-	var source_key := "sources/" + FileAccess.get_sha256(path).left(20) + ".psd"
-	candidate.sources[source_key] = FileAccess.get_file_as_bytes(path)
-	var mapping := []
-	for entry in chosen:
-		mapping.append({"key": entry.get("key", ""), "name": entry.name, "part": entry.part_id, "role": entry.get("role", "")})
-	model.modules["import.psd"] = {"source": path.get_file(), "source_file": source_key, "layers": mapping,
-		"imported_at": Time.get_datetime_string_from_system()}
-	model.modules["import.psd"].origin = psd_origin(chosen)
-	var errors := Character.validate(model)
-	if not errors.is_empty():
-		notify("\n".join(errors), true)
-		return
-	begin_change()
-	doc.restore(candidate.snapshot())
-	doc.path = ""
-	active_template = ""
-	selected = str(model.parts[0].id)
-	action_id = str(model.actions[0].id)
-	frame = 0
-	playing = false
-	commit_change("导入 PSD")
-	refresh_all()
-	notify("已导入 %d 个部件与 %d 个动作" % [chosen.size(), model.actions.size()])
-
-func psd_origin(entries: Array) -> Array:
-	var bounds := Rect2(entries[0].position, entries[0].size)
-	for entry in entries:
-		bounds = bounds.merge(Rect2(entry.position, entry.size))
-	return [bounds.get_center().x, bounds.end.y]
-
-func append_psd_layers(path: String, all_layers: Array, chosen: Array) -> void:
-	if chosen.is_empty(): return
-	if doc.model.parts.size() + chosen.size() > 256:
-		notify("添加后会超过 256 个部件", true)
-		return
-	var source_data := FileAccess.get_file_as_bytes(path)
-	if source_data.is_empty():
-		notify("无法读取 PSD 源文件", true)
-		return
-	var source_key := "sources/" + FileAccess.get_sha256(path).left(20) + ".psd"
-	var origin := psd_origin(all_layers)
-	for record in Store.psd_records(doc.model):
-		if record is Dictionary and record.get("source_file") == source_key and Character.valid_vector(record.get("origin")):
-			origin = record.origin
-			break
-	var ordered := chosen.duplicate()
-	ordered.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a.get("z", 0)) < int(b.get("z", 0)))
-	begin_change()
-	var reference := Character.find_part(doc.model, selected)
-	var mapping := []
-	for entry in ordered:
-		var id := Character.uid("part")
-		var pivot := Vector2(entry.size) * 0.5
-		var position := Vector2(entry.position) + pivot - Character.vec(origin)
-		var part := Character.part(id, entry.name, "", [position.x, position.y], [pivot.x, pivot.y], 0)
-		part.visible = bool(entry.get("visible", true))
-		doc.model.parts.append(part)
-		place_layer(part, reference)
-		reference = part
-		doc.images[part.asset] = entry.image
-		mapping.append({"key": entry.get("key", ""), "name": entry.name, "part": id, "role": ""})
-	doc.sources[source_key] = source_data
-	if not doc.model.has("modules"): doc.model.modules = {}
-	var settings: Dictionary = doc.model.modules.get("import.psd", {})
-	var records: Array = settings.get("imports", [])
-	records.append({"source": path.get_file(), "source_file": source_key, "origin": origin, "layers": mapping})
-	settings.imports = records
-	doc.model.modules["import.psd"] = settings
-	doc.refresh_textures()
-	selected = reference.id
-	commit_change("添加 PSD 图层")
-	refresh_all()
-	notify("已添加 %d 个 PSD 图层" % chosen.size())
-
-func accept_image(path: String) -> void:
-	var img := Image.load_from_file(path)
-	if img == null or img.is_empty(): notify("图片无法读取", true); return
-	if img.get_width() > 4096 or img.get_height() > 4096: notify("图片不能超过 4096 × 4096 像素", true); return
-	img.convert(Image.FORMAT_RGBA8)
-	var dialog := ConfirmationDialog.new()
-	dialog.title = "导入预览 · " + path.get_file()
-	dialog.ok_button_text = "导入为部件"
-	var col := VBoxContainer.new()
-	dialog.add_child(col)
-	var preview := TextureRect.new()
-	preview.texture = ImageTexture.create_from_image(img)
-	preview.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	preview.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	preview.custom_minimum_size = Vector2(340, 180)
-	col.add_child(preview)
-	col.add_child(label("%d × %d px" % [img.get_width(), img.get_height()], 12, ThemeKit.MUTED))
-	var row := HBoxContainer.new()
-	col.add_child(row)
-	row.add_child(label("图集列数"))
-	var cols := SpinBox.new()
-	cols.min_value = 1; cols.max_value = 64; cols.value = 1
-	row.add_child(cols)
-	row.add_child(label("行数"))
-	var rows := SpinBox.new()
-	rows.min_value = 1; rows.max_value = 64; rows.value = 1
-	row.add_child(rows)
-	dialog.confirmed.connect(func() -> void:
-		var count := int(cols.value) * int(rows.value)
-		if count > 240 or img.get_width() % int(cols.value) != 0 or img.get_height() % int(rows.value) != 0:
-			notify("图集尺寸必须整除行列数，最多 240 帧", true); return
-		begin_change()
-		var id := Character.uid("part")
-		var frame_size := Vector2i(img.get_width() / int(cols.value), img.get_height() / int(rows.value))
-		var p := Character.part(id, path.get_basename().get_file(), "", [0, 0], [frame_size.x / 2, frame_size.y], 5)
-		doc.model.parts.append(p)
-		place_layer(p, Character.find_part(doc.model, selected))
-		var clip := Character.action(Character.uid("action"), p.name, count)
-		for i in count:
-			var asset := "assets/%s_%03d.png" % [id, i]
-			doc.images[asset] = img.get_region(Rect2i(Vector2i(i % int(cols.value), i / int(cols.value)) * frame_size, frame_size))
-			if i == 0: p.asset = asset
-			if count > 1: Character.set_key(clip, id, i, {"asset": asset, "position": [0, 0], "rotation": 0})
-		if count > 1:
-			doc.model.actions.append(clip)
-			action_id = clip.id
-			frame = 0
-		doc.refresh_textures()
-		commit_change("导入图片")
-		selected = id
-		refresh_all()
-		dialog.queue_free())
-	dialog.canceled.connect(dialog.queue_free)
-	add_child(dialog)
-	dialog.popup_centered(Vector2i(400, 320))
-
-## 预设动作库：按当前骨骼列出可用动作，勾选后一次性添加。
 func show_presets() -> void:
 	var rig := Rig.detect(doc.model)
 	if rig.is_empty():
@@ -1355,7 +890,7 @@ func show_export() -> void:
 	var col := VBoxContainer.new()
 	dialog.add_child(col)
 	for target in ["Godot", "桌宠", "工程"]:
-		outline_button(col, {"Godot": "Godot 角色包", "桌宠": "Windows 桌宠包", "工程": "可编辑工程副本"}[target], func() -> void:
+		controls.outline_button(col, {"Godot": "Godot 角色包", "桌宠": "Windows 桌宠包", "工程": "可编辑工程副本"}[target], func() -> void:
 			dialog.hide()
 			dialog.queue_free()
 			if target == "桌宠":
@@ -1376,7 +911,7 @@ func show_desktop_companions() -> void:
 	var siblings := PetProjectImport.member_files(doc.path.get_base_dir())
 	siblings.erase(doc.path.path_join("character.rigpop.json"))
 	if not siblings.is_empty():
-		outline_button(col, "导出已导入的桌宠组合", func() -> void:
+		controls.outline_button(col, "导出已导入的桌宠组合", func() -> void:
 			dialog.hide()
 			dialog.queue_free()
 			var companions := []
@@ -1390,7 +925,7 @@ func show_desktop_companions() -> void:
 			choose_desktop_icon(companions))
 	for option in [["仅导出当前角色", ""], ["加入敲键猫 · 柚柚", "typing_cat"], ["加入火柴人", "oc"]]:
 		var kind: String = option[1]
-		outline_button(col, option[0], func() -> void:
+		controls.outline_button(col, option[0], func() -> void:
 			dialog.hide()
 			dialog.queue_free()
 			var companions := []
@@ -1403,7 +938,7 @@ func show_desktop_companions() -> void:
 					companion.model.modules[DesktopProfiles.MODULE] = {"items": items, "active": 0}
 				companions.append(companion)
 			choose_desktop_icon(companions))
-	outline_button(col, "加入已有角色工程…", func() -> void:
+	controls.outline_button(col, "加入已有角色工程…", func() -> void:
 		dialog.hide()
 		dialog.queue_free()
 		var picker := FileDialog.new()
@@ -1614,46 +1149,6 @@ func verify_install() -> void:
 	print("RIGPOP_VERIFY ", JSON.stringify({"errors": errors, "path": destination}))
 	get_tree().quit(0 if errors.is_empty() else 1)
 
-func name_field(parent: Node, value: String, callback: Callable) -> void:
-	var field := LineEdit.new()
-	field.text = value
-	field.custom_minimum_size.y = 28
-	field.add_theme_font_override("font", ThemeKit.font(ThemeKit.W_BODY))
-	field.focus_exited.connect(func() -> void:
-		var text := field.text.strip_edges()
-		if not text.is_empty() and text != value: callback.call(text))
-	field.text_submitted.connect(func(_text: String) -> void: field.release_focus())
-	parent.add_child(field)
-
-func number_field(parent: Node, title: String, value: float, minimum: float, maximum: float, step: float, callback: Callable) -> SpinBox:
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 8)
-	parent.add_child(row)
-	var l := label(title, 13, ThemeKit.INK_2)
-	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	l.custom_minimum_size.x = 0
-	row.add_child(l)
-	var spin := SpinBox.new()
-	spin.min_value = minimum
-	spin.max_value = maximum
-	spin.step = step
-	spin.value = value
-	spin.custom_minimum_size = Vector2(96, 26)
-	spin.get_line_edit().add_theme_font_override("font", ThemeKit.font(ThemeKit.W_BODY))
-	spin.value_changed.connect(callback)
-	row.add_child(spin)
-	return spin
-
-func check_field(parent: Node, title: String, value: bool, callback: Callable) -> CheckBox:
-	var check := CheckBox.new()
-	check.text = title
-	check.button_pressed = value
-	check.custom_minimum_size.y = 26
-	check.add_theme_font_override("font", ThemeKit.font(ThemeKit.W_BODY))
-	check.toggled.connect(callback)
-	parent.add_child(check)
-	return check
-
 func remove_key() -> void:
 	var clip := Character.find_action(doc.model, action_id)
 	edit("删除关键帧", func() -> void:
@@ -1772,9 +1267,9 @@ func resize_dialog() -> void:
 	dialog.title = "画布与最近邻重采样"
 	var col := VBoxContainer.new()
 	dialog.add_child(col)
-	var w := number_field(col, "宽 / px", img.get_width(), 1, 512, 1, func(_v: float) -> void: pass)
-	var h := number_field(col, "高 / px", img.get_height(), 1, 512, 1, func(_v: float) -> void: pass)
-	var resample := check_field(col, "重采样像素（否则只改变画布）", false, func(_v: bool) -> void: pass)
+	var w := controls.number_field(col, "宽 / px", img.get_width(), 1, 512, 1, func(_v: float) -> void: pass)
+	var h := controls.number_field(col, "高 / px", img.get_height(), 1, 512, 1, func(_v: float) -> void: pass)
+	var resample := controls.check_field(col, "重采样像素（否则只改变画布）", false, func(_v: bool) -> void: pass)
 	dialog.confirmed.connect(func() -> void:
 		edit("调整图片尺寸", func() -> void:
 			var next := img.duplicate() as Image

@@ -1,6 +1,7 @@
 extends RefCounted
 
 const Icons = preload("res://editor/icons.gd")
+const ScrubSpinBox = preload("res://editor/scrub_spin_box.gd")
 
 ## RigPop 界面设计令牌。
 ##
@@ -32,6 +33,7 @@ const CANVAS := Color("1e1c22")
 const CANVAS_CHECK := Color("232129")
 const CANVAS_LINE := Color("2f2b36")
 const CANVAS_ANCHOR := Color("8c85a0")
+const PHYSICS_SECTION_COLORS := [Color("6ae0f1"), Color("ffbf73"), Color("e898ff"), Color("8ee1ab")]
 
 const DESKTOP_BACKGROUND := Color("f3f3f3")
 const DESKTOP_SURFACE := Color("ffffff")
@@ -326,6 +328,9 @@ static func make_separator() -> StyleBoxFlat:
 	return flat(LINE)
 
 static func style_color_picker(node: Node) -> void:
+	if node is SpinBox and node.get_script() == null:
+		node.set_script(ScrubSpinBox)
+		node.enable_scrub()
 	if node is Button:
 		for state in ["normal", "hover", "pressed", "focus", "hover_pressed"]:
 			node.add_theme_color_override("icon_" + state + "_color", INK_2)

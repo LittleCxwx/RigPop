@@ -46,6 +46,7 @@ func _ready() -> void:
 		button.pressed.connect(func() -> void: canvas.tool = kind)
 		toolbar.add_child(button)
 	toolbar.add_child(picker)
+	ThemeKit.style_color_picker(picker.get_picker())
 	picker.color_changed.connect(func(color: Color) -> void: canvas.color = color)
 	var import_button := Button.new()
 	import_button.icon = Icons.get_icon("open", 17)

@@ -73,7 +73,7 @@ The detailed guides are currently available in Simplified Chinese.
 ## Contributing
 
 Use [GitHub Issues](https://github.com/LittleCxwx/RigPop/issues) to report bugs or discuss changes.
-Read [Agent.md](Agent.md) and the [development guide](docs/development.md) before contributing code.
+Read [AGENTS.md](AGENTS.md) and the [development guide](docs/development.md) before contributing code.
 
 ## License
 

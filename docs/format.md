@@ -16,11 +16,23 @@
 | `palette` | RGB/RGBA 十六进制色板 |
 | `modules` | 按模块 ID 分区的扩展配置，未知字段原样保留 |
 
-每个关键帧含 `frame`，可含 `position`、`rotation`、`asset`、`visible`。位置和角度为绑定姿势
-上的偏移；向后选择最近的关键帧，采用保持采样。父子变换与 z 排序独立。
+每个关键帧含 `frame`，可含 `position`、`rotation`、`asset`、`visible` 和 `mesh_offsets`。
+位置和角度为绑定姿势上的偏移。网格偏移以字符串顶点索引为键，值为相对于贴图宽高归一化的
+`[x, y]`。帧偏移叠加到基础网格的 `mesh.offsets`，然后应用物理弯曲和胶水。缺失的顶点偏移
+视为零，旧工程无需迁移。动作的 `interpolation` 决定位置、角度和网格偏移采用保持、线性或缓动。
+图片和显隐按关键帧切换。父子变换与 z 排序独立。
 `parts[].kind` 可选，默认 `part`；`joint` 表示透明关节节点。关节保留相同变换和父子契约，
 使用 1×1 透明 PNG，运行时通过普通层级传播 FK 变换，不依赖编辑器或 Godot Skeleton2D。
 重设父节点保留绑定姿势世界变换；已有动画偏移仍相对于新的父节点求值，不自动重烘焙动画。
+
+部件的 `spring.path` 可选，包含 2～12 个从根部到末端排列的归一化贴图坐标 `[u, v]`。
+网格物理按照路径累计长度应用 `spring.sections` 的分界和角度，并将动态偏转叠加到原始贴图。
+未设置路径的工程继续使用原有直线弯曲配置。
+每段可选配 `motion_weight`（0～1）和 `motion_limit`（0～90°），作用于本段相对上游
+的物理偏转。部件的 `spring.angular_weight` 控制关键帧旋转对惯性的输入，柔性弯曲默认 1。
+关键帧可含 `bend_turns`，以字符串分段索引为键，角度偏移叠加到该段的基础弯曲。
+关键帧 `rotation_spin` 或动作的 `rotation_interpolation: "continuous"` 保留进入关键帧的
+原始角度差，循环回首帧使用最短路径。
 
 叠加动作使用独立计时，只替换自身有关键帧的轨道；空轨道不覆盖底层。
 `actions[].priority` 默认 `0`，范围 -100～100；`conflict` 默认 `replace`，可为 `reject`；

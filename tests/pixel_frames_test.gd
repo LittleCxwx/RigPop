@@ -1,6 +1,7 @@
 extends SceneTree
 
 const Character = preload("res://core/character.gd")
+const ArtMesh = preload("res://core/art_mesh.gd")
 const Store = preload("res://services/project_store.gd")
 const ThemeKit = preload("res://editor/theme.gd")
 const Exporter = preload("res://exporters/package_exporter.gd")
@@ -37,7 +38,66 @@ func click_at(position: Vector2) -> void:
 
 func stroke(point: Vector2i, color: Color) -> void:
 	app.pixel.color = color
-	await click_at(app.pixel.global_position + app.pixel.origin() + (Vector2(point) + Vector2(0.5, 0.5)) * app.pixel.zoom)
+	await click_at(app.pixel.global_position + app.pixel.layer_to_screen(Vector2(point) + Vector2(0.5, 0.5)))
+
+func check_layered_board(output: String) -> void:
+	app.new_character("empty")
+	app.add_part()
+	var back_id: String = app.selected
+	app.add_part()
+	var front_id: String = app.selected
+	var back := Character.find_part(app.doc.model, back_id)
+	var front := Character.find_part(app.doc.model, front_id)
+	back.position = [0, 0]
+	back.pivot = [0, 0]
+	front.position = [20, 0]
+	front.pivot = [0, 0]
+	front.rotation = 90
+	front.mesh = ArtMesh.create(2, 2)
+	var blue := Color("498dc4")
+	var orange := Color("ef9a55")
+	var green := Color("79d79a")
+	app.doc.images[back.asset].fill(blue)
+	app.doc.images[front.asset].fill(orange)
+	app.doc.refresh_textures()
+	var clip := Character.find_action(app.doc.model, "idle")
+	Character.set_key(clip, front_id, 1, {"mesh_offsets": {"4": [0.12, 0.0]}})
+	var timeline: Control = app.timeline
+	app.set_mode(1)
+	app.pixel_frame_edit = true
+	await process_frame
+	await process_frame
+	var camera: Vector2 = app.pixel.board_origin()
+	await click_at(timeline.global_position + Vector2(140 + app.timeline.cell * 1.5, 10))
+	expect(app.frame == 1 and app.timeline == timeline and timeline.is_visible_in_tree(), "paint board uses the existing scrub timeline")
+	expect(app.pixel.board_origin() == camera, "scrubbing keeps the paint board camera in place")
+	app.pixel.brush_size = 3
+	await stroke(Vector2i(6, 7), green)
+	var painted: Image = app.doc.images[app.current_asset(front)]
+	expect(painted.get_pixel(5, 6) == green and painted.get_pixel(7, 8) == green and painted.get_pixel(8, 8) == orange,
+		"three-pixel brush maps to a rotated and deformed layer")
+	expect(app.doc.images[back.asset].get_pixel(9, 7) == blue and app.doc.images[front.asset].get_pixel(6, 7) == orange,
+		"painting overlapping layers preserves the lower layer and base exposure")
+	if DisplayServer.get_name() != "headless":
+		await RenderingServer.frame_post_draw
+		var rendered := root.get_texture().get_image()
+		var board_at: Vector2 = app.pixel.global_position + app.pixel.layer_to_screen(Vector2(6.5, 7.5))
+		var back_at: Vector2 = app.pixel.global_position + app.pixel.board_origin() + Vector2(2.5, 6.5) * app.pixel.zoom
+		expect(rendered.get_pixelv(Vector2i(board_at)).is_equal_approx(green)
+			and rendered.get_pixelv(Vector2i(back_at)).is_equal_approx(blue), "paint board renders both layers in correct order")
+		rendered.save_png(output.path_join("layered-board.png"))
+	app.pixel.set_tool("marquee")
+	var a: Vector2 = app.pixel.layer_to_screen(Vector2(5, 6))
+	var b: Vector2 = app.pixel.layer_to_screen(Vector2(8, 9))
+	app.pixel.selection_shape.start(a, false)
+	app.pixel.finish_selection(b)
+	expect(app.pixel.selection_mask != null and app.pixel.contains_selection(Vector2i(6, 7))
+		and not app.pixel.contains_selection(Vector2i(14, 14)), "marquee maps through the current mesh deformation")
+	app.select_part(back_id)
+	expect(app.pixel.board_origin() == camera and app.pixel.selection_mask == null, "changing layers preserves camera and clears the old selection")
+	app.set_mode(0)
+	app.pixel.set_tool("pencil")
+	app.pixel.brush_size = 1
 
 func image_at(action_id: String, frame: int) -> Image:
 	var part: Dictionary = app.doc.model.parts[0]
@@ -179,8 +239,13 @@ func _run() -> void:
 	expect(opened.images[opened_part.asset].get_size() == Vector2i(16, 16), "save preserves distinct base artwork")
 	var package := Exporter.export_package(app.doc, output, "Godot")
 	expect(package.error.is_empty(), "different frame artwork exports to Godot package")
+	await check_layered_board(output)
 	app.new_character("traveler")
 	app.set_mode(1)
+	if DisplayServer.get_name() != "headless":
+		await process_frame
+		await RenderingServer.frame_post_draw
+		root.get_texture().get_image().save_png(output.path_join("character-paint-board.png"))
 	for resolution in [Vector2i(1280, 800), Vector2i(960, 640)]:
 		root.size = resolution
 		await process_frame

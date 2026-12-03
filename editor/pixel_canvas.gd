@@ -2,21 +2,24 @@ extends Control
 
 const ThemeKit = preload("res://editor/theme.gd")
 const SelectionShape = preload("res://editor/selection_shape.gd")
+const PaintBoard = preload("res://editor/paint_board.gd")
 
 signal stroke_started
 signal stroke_finished
 signal image_changed
 signal color_picked(color: Color)
 signal tool_shortcut(tool_name: String)
+signal zoom_changed
 
 var image: Image
 var texture: ImageTexture
 var tool := "pencil"
 var color := Color("1d8569")
+var brush_size := 1
 var drawing := false
 var changed := false
 var last := Vector2i(-1, -1)
-var zoom := 10
+var zoom := 10.0
 var pan := Vector2.ZERO
 var pan_button := 0
 var space_down := false
@@ -32,10 +35,20 @@ var move_origin := Vector2.ZERO
 var move_delta := Vector2i.ZERO
 var move_source: Image
 var move_background: Image
+var board: PaintBoard
+var overlay: Node2D
+var board_document := 0
+var board_layer := ""
+var board_center := Vector2.ZERO
+var board_rest_bounds := Rect2()
+var auto_fit := true
 
 func _ready() -> void:
 	clip_contents = true
 	mouse_default_cursor_shape = CURSOR_CROSS
+	resized.connect(func() -> void:
+		if board != null and auto_fit: fit_board()
+		queue_redraw())
 
 func set_image(img: Image, preserve_selection: bool = false) -> void:
 	if not preserve_selection or img == null or image == null or img.get_size() != image.get_size():
@@ -45,9 +58,65 @@ func set_image(img: Image, preserve_selection: bool = false) -> void:
 		move_background = null
 		move_delta = Vector2i.ZERO
 	image = img
-	pan = Vector2.ZERO
+	if board == null: pan = Vector2.ZERO
 	texture = ImageTexture.create_from_image(img) if img != null else null
 	queue_redraw()
+
+func set_board(document: int, model: Dictionary, textures: Dictionary, bounds: Rect2,
+		action: String, frame: int, part: Dictionary, img: Image, keep_selection: bool) -> void:
+	if board == null:
+		board = PaintBoard.new()
+		add_child(board)
+		overlay = Node2D.new()
+		add_child(overlay)
+		overlay.draw.connect(draw_overlay.bind(overlay))
+	var layer := str(part.get("id", ""))
+	if image != img or layer != board_layer or document != board_document:
+		set_image(img, keep_selection and layer == board_layer and document == board_document)
+	board_layer = layer
+	board.setup(model, textures, action, frame, part, img, bounds)
+	var refit := document != board_document or (bounds != board_rest_bounds and auto_fit and pan.is_zero_approx())
+	board_rest_bounds = bounds
+	if document != board_document:
+		board_document = document
+	if refit and not drawing and not moving_selection: fit_board()
+	queue_redraw()
+
+func fit_board() -> void:
+	if board == null: return
+	auto_fit = true
+	board_center = board.paint_bounds.get_center()
+	pan = Vector2.ZERO
+	var available := size - Vector2(36, 36)
+	var extent := board.paint_bounds.size.max(Vector2.ONE)
+	var fit := minf(available.x / extent.x, available.y / extent.y)
+	zoom = clampf(floorf(fit) if fit >= 1.0 else fit, 0.01, 12.0)
+	zoom_changed.emit()
+	queue_redraw()
+
+func board_origin() -> Vector2:
+	return (size * 0.5 - board_center * zoom).floor() + pan
+
+func zoom_at(point: Vector2, amount: int) -> void:
+	var start := board_origin() if board != null else origin()
+	var anchor := (point - start) / zoom
+	if board != null and (zoom < 1.0 or (zoom == 1.0 and amount < 0)):
+		zoom = clampf(zoom * (1.25 if amount > 0 else 0.8), 0.01, 1.0)
+	else:
+		zoom = clampf(zoom + amount, 1.0, 32.0)
+	auto_fit = false
+	start = board_origin() if board != null else origin()
+	pan += point - start - anchor * zoom
+	zoom_changed.emit()
+	queue_redraw()
+
+func layer_to_screen(point: Vector2) -> Vector2:
+	if board == null: return origin() + point * zoom
+	return board_origin() + board.layer_to_board(point) * zoom
+
+func screen_to_layer(point: Vector2) -> Vector2:
+	if board == null: return (point - origin()) / zoom
+	return board.board_to_layer((point - board_origin()) / zoom)
 
 func set_tool(value: String) -> void:
 	tool = value
@@ -80,24 +149,20 @@ func empty_selection() -> Image:
 func finish_selection(screen_point: Vector2) -> void:
 	selection_shape.extend(screen_point)
 	var polygon := selection_shape.polygon()
-	var freehand := selection_shape.lasso
 	selection_shape.clear()
-	var offset := origin()
-	var area := Rect2((polygon[0] - offset) / zoom, Vector2.ZERO)
-	for i in polygon.size():
-		polygon[i] = (polygon[i] - offset) / zoom
-		area = area.expand(polygon[i])
 	var extent := Rect2i(Vector2i.ZERO, image.get_size())
 	var shape := empty_selection()
-	if area.size.x * zoom < 2.0 and area.size.y * zoom < 2.0:
-		var cell := Vector2i(((screen_point - offset) / zoom).floor())
-		if extent.has_point(cell): shape.set_pixelv(cell, Color.WHITE)
-	elif freehand:
-		fill_lasso(shape, polygon, area, extent)
+	var dragged := polygon_bounds(polygon).size
+	if dragged.x < 2.0 and dragged.y < 2.0:
+		var point := screen_to_layer(screen_point)
+		if point.is_finite() and extent.has_point(Vector2i(point.floor())):
+			shape.set_pixelv(Vector2i(point.floor()), Color.WHITE)
 	else:
-		var lo := Vector2i((area.position - Vector2(0.5, 0.5)).ceil())
-		var hi := Vector2i((area.end - Vector2(0.5, 0.5)).ceil())
-		shape.fill_rect(Rect2i(lo, hi - lo).intersection(extent), Color.WHITE)
+		var start := board_origin() if board != null else origin()
+		for i in polygon.size(): polygon[i] = (polygon[i] - start) / zoom
+		var regions: Array[PackedVector2Array] = board.layer_selection(polygon) if board != null else [polygon]
+		for region in regions:
+			fill_lasso(shape, region, polygon_bounds(region), extent)
 	if not selection_add and not selection_subtract:
 		set_selection(shape)
 		return
@@ -110,6 +175,11 @@ func finish_selection(screen_point: Vector2) -> void:
 		var source := shape if selection_add else empty_selection()
 		result.blit_rect_mask(source, shape, bounds, bounds.position)
 	set_selection(result)
+
+func polygon_bounds(polygon: PackedVector2Array) -> Rect2:
+	var area := Rect2(polygon[0], Vector2.ZERO)
+	for point in polygon: area = area.expand(point)
+	return area
 
 func fill_lasso(mask: Image, polygon: PackedVector2Array, area: Rect2, extent: Rect2i) -> void:
 	var first := clampi(ceili(area.position.y - 0.5), 0, extent.size.y)
@@ -129,7 +199,9 @@ func fill_lasso(mask: Image, polygon: PackedVector2Array, area: Rect2, extent: R
 			if right > left: mask.fill_rect(Rect2i(left, y, right - left, 1), Color.WHITE)
 
 func move_selected_pixels(position: Vector2) -> void:
-	var delta := Vector2i(((position - move_origin) / zoom).round())
+	var point := screen_to_layer(position)
+	if not point.is_finite(): return
+	var delta := Vector2i((point - move_origin).round())
 	if move_delta == delta: return
 	move_delta = delta
 	if move_source == null:
@@ -165,43 +237,71 @@ func origin() -> Vector2:
 
 func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), ThemeKit.CANVAS)
-
-	if image == null:
+	if board != null:
+		board.position = board_origin()
+		board.scale = Vector2.ONE * zoom
+		draw_checker(Rect2(board.position + board.paint_bounds.position * zoom, board.paint_bounds.size * zoom))
+		overlay.queue_redraw()
 		return
+	if image == null: return
+	var paper := Rect2(origin(), Vector2(image.get_size()) * zoom)
+	draw_checker(paper)
+	draw_texture_rect(texture, paper, false)
+	draw_overlay(self)
 
-	var start := origin()
+func draw_checker(paper: Rect2) -> void:
+	var start := paper.position
+	var dimensions := Vector2i((paper.size / zoom).ceil())
 	var cell := maxi(1, int(ceil(12.0 / zoom)))
 	var first := Vector2i(((-start / zoom / cell).floor() * cell).max(Vector2.ZERO))
-	var end := Vector2i((((size - start) / zoom / cell).ceil() * cell).min(Vector2(image.get_size())))
+	var end := Vector2i((((size - start) / zoom / cell).ceil() * cell).min(Vector2(dimensions)))
 
 	for y in range(first.y, end.y, cell):
 		for x in range(first.x, end.x, cell):
 			var checker_color := ThemeKit.CANVAS_CHECK if (x / cell + y / cell) % 2 == 0 else ThemeKit.CANVAS_LINE
-			draw_rect(Rect2(start + Vector2(x, y) * zoom, Vector2(mini(cell, image.get_width() - x), mini(cell, image.get_height() - y)) * zoom), checker_color)
+			draw_rect(Rect2(start + Vector2(x, y) * zoom, Vector2(mini(cell, dimensions.x - x), mini(cell, dimensions.y - y)) * zoom), checker_color)
 
-	draw_texture_rect(texture, Rect2(start, Vector2(image.get_size()) * zoom), false)
-
-	if zoom >= 8:
+func draw_overlay(output: CanvasItem) -> void:
+	if image == null: return
+	var dimensions := Vector2(image.get_size())
+	var warped := board != null and not board.triangles.is_empty()
+	if zoom >= 8 and not warped:
 		var grid_color := Color(1, 1, 1, 0.06)
 		for x in image.get_width() + 1:
-			draw_line(start + Vector2(x * zoom, 0), start + Vector2(x * zoom, image.get_height() * zoom), grid_color, 1.0)
+			output.draw_line(layer_to_screen(Vector2(x, 0)), layer_to_screen(Vector2(x, dimensions.y)), grid_color)
 		for y in image.get_height() + 1:
-			draw_line(start + Vector2(0, y * zoom), start + Vector2(image.get_width() * zoom, y * zoom), grid_color, 1.0)
+			output.draw_line(layer_to_screen(Vector2(0, y)), layer_to_screen(Vector2(dimensions.x, y)), grid_color)
 
-	# 画布边界：一条纸色细线，说明"图到这里为止"，不再加彩色描边。
-	draw_rect(Rect2(start, Vector2(image.get_size()) * zoom), Color(ThemeKit.PAPER, 0.6), false, 1.0)
+	var border := PackedVector2Array([Vector2.ZERO, Vector2(dimensions.x, 0), dimensions, Vector2(0, dimensions.y)])
+	draw_layer_outline(output, border, Vector2.ZERO, false)
 	for outline in selection_edges:
-		var screen := PackedVector2Array()
-		for point in outline: screen.append(start + (point + Vector2(move_delta)) * zoom)
-		draw_selection_edges(screen)
-	if selection_shape.active: draw_selection_edges(selection_shape.polygon())
+		draw_layer_outline(output, outline, move_delta, true)
+	if selection_shape.active: draw_selection_edges(output, selection_shape.polygon())
 
-func draw_selection_edges(outline: PackedVector2Array) -> void:
+func draw_layer_outline(output: CanvasItem, outline: PackedVector2Array, offset: Vector2, dashed: bool) -> void:
+	var screen := PackedVector2Array()
+	var warped := board != null and not board.triangles.is_empty()
+	var extent := Vector2(image.get_size())
+	for i in outline.size():
+		var a := (outline[i] + offset).clamp(Vector2.ZERO, extent)
+		var b := (outline[(i + 1) % outline.size()] + offset).clamp(Vector2.ZERO, extent)
+		var steps := clampi(ceili(a.distance_to(b) / 4.0), 1, 128) if warped else 1
+		for j in steps:
+			var point := layer_to_screen(a.lerp(b, float(j) / steps))
+			if point.is_finite(): screen.append(point)
+	if screen.size() < 2: return
+	if dashed:
+		draw_selection_edges(output, screen)
+	else:
+		screen.append(screen[0])
+		output.draw_polyline(screen, Color(ThemeKit.PAPER, 0.6))
+
+func draw_selection_edges(output: CanvasItem, outline: PackedVector2Array) -> void:
 	for i in outline.size():
 		var a := outline[i]
 		var b := outline[(i + 1) % outline.size()]
-		draw_line(a, b, Color("221c39"), 2.5)
-		draw_dashed_line(a, b, Color("ded2ff"), 1.2, 4.0)
+		output.draw_line(a, b, Color("221c39"), 2.5)
+		output.draw_dashed_line(a, b, Color("ded2ff"), 1.2, 4.0)
 
 func _input(event: InputEvent) -> void:
 	if not event is InputEventKey or not is_visible_in_tree(): return
@@ -241,17 +341,14 @@ func _notification(what: int) -> void:
 		if changed: stroke_finished.emit()
 
 func _gui_input(event: InputEvent) -> void:
-	if image == null:
-		return
+	if image == null and board == null: return
 	if event is InputEventMouseButton:
 		if event.button_index == MOUSE_BUTTON_MIDDLE:
 			if event.pressed and not drawing: pan_button = MOUSE_BUTTON_MIDDLE
 			elif not event.pressed and pan_button == MOUSE_BUTTON_MIDDLE: pan_button = 0
 		if event.pressed and event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
-			var anchor: Vector2 = (event.position - origin()) / zoom
-			zoom = clampi(zoom + (1 if event.button_index == MOUSE_BUTTON_WHEEL_UP else -1), 1, 32)
-			pan += event.position - origin() - anchor * zoom
-			queue_redraw()
+			if not drawing and not moving_selection and not selection_shape.active:
+				zoom_at(event.position, 1 if event.button_index == MOUSE_BUTTON_WHEEL_UP else -1)
 		if event.button_index == MOUSE_BUTTON_LEFT:
 			if not event.pressed and pan_button == MOUSE_BUTTON_LEFT:
 				pan_button = 0
@@ -261,19 +358,22 @@ func _gui_input(event: InputEvent) -> void:
 					pan_button = MOUSE_BUTTON_LEFT
 					accept_event()
 					return
+				if image == null: return
 				if tool in ["marquee", "lasso"]:
 					selection_shape.start(event.position, tool == "lasso")
 					selection_add = event.shift_pressed
 					selection_subtract = event.alt_pressed
 					queue_redraw()
 					return
-				var pos := Vector2i(((event.position - origin()) / zoom).floor())
+				var uv := screen_to_layer(event.position)
+				if not uv.is_finite(): return
+				var pos := Vector2i(uv.floor())
 				if not inside(pos):
 					return
 				if tool == "move":
 					if selection_mask != null and contains_selection(pos):
 						moving_selection = true
-						move_origin = event.position
+						move_origin = uv
 					return
 				if tool == "picker" or event.alt_pressed:
 					var picked := image.get_pixelv(pos)
@@ -288,7 +388,7 @@ func _gui_input(event: InputEvent) -> void:
 				if tool == "fill":
 					flood(pos)
 				else:
-					paint(pos)
+					paint_brush(pos)
 				if changed: refresh()
 			elif selection_shape.active:
 				finish_selection(event.position)
@@ -298,6 +398,7 @@ func _gui_input(event: InputEvent) -> void:
 				drawing = false
 				if changed: stroke_finished.emit()
 	if event is InputEventMouseMotion and pan_button:
+		auto_fit = false
 		pan += event.relative
 		queue_redraw()
 	elif event is InputEventMouseMotion and selection_shape.active:
@@ -306,21 +407,35 @@ func _gui_input(event: InputEvent) -> void:
 	elif event is InputEventMouseMotion and moving_selection:
 		move_selected_pixels(event.position)
 	if event is InputEventMouseMotion and drawing and tool != "fill":
-		var pos := Vector2i(((event.position - origin()) / zoom).floor())
+		var uv := screen_to_layer(event.position)
+		if not uv.is_finite():
+			last = Vector2i(-1, -1)
+			return
+		var pos := Vector2i(uv.floor())
 		if event.shift_pressed:
 			var delta := pos - stroke_start
 			if straight_axis < 0 and delta != Vector2i.ZERO:
 				straight_axis = 0 if absi(delta.x) >= absi(delta.y) else 1
 			if straight_axis >= 0: pos[1 - straight_axis] = stroke_start[1 - straight_axis]
 		if inside(pos):
+			if not inside(last): last = pos
 			var steps := maxi(absi(pos.x - last.x), absi(pos.y - last.y))
 			for step in range(steps + 1):
-				paint(Vector2i(Vector2(last).lerp(Vector2(pos), float(step) / maxi(1, steps)).round()))
+				paint_brush(Vector2i(Vector2(last).lerp(Vector2(pos), float(step) / maxi(1, steps)).round()))
 			last = pos
 			if changed: refresh()
+		else:
+			last = Vector2i(-1, -1)
 
 func inside(pos: Vector2i) -> bool:
 	return Rect2i(Vector2i.ZERO, image.get_size()).has_point(pos)
+
+func paint_brush(pos: Vector2i) -> void:
+	var start := pos - Vector2i.ONE * floori((brush_size - 1) * 0.5)
+	var footprint := Rect2i(start, Vector2i.ONE * brush_size).intersection(Rect2i(Vector2i.ZERO, image.get_size()))
+	for y in range(footprint.position.y, footprint.end.y):
+		for x in range(footprint.position.x, footprint.end.x):
+			paint(Vector2i(x, y))
 
 func paint(pos: Vector2i) -> void:
 	if not contains_selection(pos): return

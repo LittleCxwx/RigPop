@@ -2,6 +2,7 @@ extends RefCounted
 
 const STRIPS := 8
 const MIN_SECTION := 0.045
+const MAX_PATH_POINTS := 12
 
 static func spring_preset(kind: String) -> Dictionary:
 	match kind:
@@ -28,14 +29,115 @@ static func sections_for(spring: Dictionary, count: int) -> Array:
 			var boundary: float = section.end
 			heading += float(section.turn) * clampf((end - start) / (boundary - start), 0.0, 1.0)
 			start = boundary
-		sections.append({"end": end, "turn": clampf(heading - before, -58.0, 58.0)})
+		var next := {"end": end, "turn": clampf(heading - before, -58.0, 58.0)}
+		var midpoint := (i + 0.5) / count
+		for section in previous:
+			if midpoint > float(section.end): continue
+			for field in ["motion_weight", "motion_limit"]:
+				if section.has(field): next[field] = section[field]
+			break
+		sections.append(next)
 		before = heading
 	return sections
+
+static func posed_sections(sections: Array, turns: Dictionary) -> Array:
+	if turns.is_empty(): return sections
+	var result := sections.duplicate(true)
+	for i in result.size():
+		result[i].turn = clampf(float(result[i].turn) + float(turns.get(str(i), 0.0)), -58.0, 58.0)
+	return result
+
+static func section_motion(sections: Array, headings: PackedFloat32Array, swing: float, count: int) -> PackedFloat32Array:
+	var result := PackedFloat32Array()
+	var previous := 0.0
+	var adjusted := 0.0
+	for i in count:
+		var current := float(headings[i]) if i < headings.size() else swing * float(i + 1) / count
+		var section: Dictionary = sections[i] if i < sections.size() else {}
+		var limit := float(section.get("motion_limit", 90.0))
+		adjusted += clampf((current - previous) * float(section.get("motion_weight", 1.0)), -limit, limit)
+		result.append(adjusted)
+		previous = current
+	return result
 
 static func extent(rect: Rect2, axis: Vector2) -> float:
 	var end := 0.0
 	for point in corners(rect): end = maxf(end, point.dot(axis))
 	return end
+
+static func path_profile(path: Array, size: Vector2, pivot: Vector2, sections: Array,
+		headings: PackedFloat32Array = PackedFloat32Array(), swing: float = 0.0) -> Dictionary:
+	if path.size() < 2 or sections.size() < 2: return {}
+	var points := PackedVector2Array()
+	var distances := PackedFloat32Array([0.0])
+	for pair in path:
+		points.append(Vector2(pair[0], pair[1]) * size - pivot)
+		if points.size() > 1: distances.append(distances[-1] + points[-2].distance_to(points[-1]))
+	var length := float(distances[-1])
+	if length < 0.1: return {}
+	var chain := []
+	var start := 0.0
+	var heading := 0.0
+	var turn := 0.0
+	var motion := section_motion(sections, headings, swing, sections.size())
+	var stations := PackedFloat32Array(distances)
+	for i in sections.size():
+		var end := float(sections[i].end) * length
+		turn += float(sections[i].turn)
+		var angle := heading + clampf(deg_to_rad(turn + motion[i]) - heading, -deg_to_rad(58.0), deg_to_rad(58.0))
+		chain.append({"start": start, "end": end, "heading": heading, "curvature": (angle - heading) / (end - start)})
+		for j in range(1, 5): stations.append(lerpf(start, end, j / 4.0))
+		heading = angle
+		start = end
+	stations.sort()
+	var moved := PackedVector2Array([points[0]])
+	var last := points[0]
+	for i in range(1, stations.size()):
+		var point := point_at(points, distances, stations[i])
+		var rotation := path_angle((stations[i - 1] + stations[i]) * 0.5, chain)
+		moved.append(moved[-1] + (point - last).rotated(rotation))
+		last = point
+	return {"path": points, "distances": distances, "stations": stations, "moved": moved, "length": length, "chain": chain}
+
+static func path_angle(distance: float, chain: Array) -> float:
+	var segment := segment_at(distance, chain)
+	return segment.heading + (clampf(distance, segment.start, segment.end) - float(segment.start)) * float(segment.curvature)
+
+static func point_at(points: PackedVector2Array, distances: PackedFloat32Array, distance: float) -> Vector2:
+	if distance <= 0.0: return points[0]
+	var next := distances.bsearch(distance)
+	if next >= distances.size(): return points[-1]
+	return points[next - 1].lerp(points[next], inverse_lerp(distances[next - 1], distances[next], distance))
+
+static func projected_distance(point: Vector2, points: PackedVector2Array, distances: PackedFloat32Array) -> float:
+	var closest := INF
+	var distance := 0.0
+	for i in range(1, points.size()):
+		var edge := points[i] - points[i - 1]
+		var squared := edge.length_squared()
+		if squared < 0.00000001: continue
+		var along := (point - points[i - 1]).dot(edge) / squared
+		var clamped := clampf(along, 0.0, 1.0)
+		var gap := point.distance_squared_to(points[i - 1] + edge * clamped)
+		if gap >= closest: continue
+		closest = gap
+		var ratio := minf(along, 1.0) if i == 1 and along < 0.0 else clamped
+		distance = lerpf(distances[i - 1], distances[i], ratio)
+	return distance
+
+static func section_distance(point: Vector2, bend: Dictionary) -> float:
+	if bend.has("path"): return projected_distance(point, bend.path, bend.distances)
+	return point.dot(bend.axis) - float(bend.pin)
+
+static func section_center(distance: float, bend: Dictionary) -> Vector2:
+	if bend.has("path"): return point_at(bend.moved, bend.stations, distance)
+	return deform(bend.axis * (float(bend.pin) + distance), bend)
+
+static func section_axis(distance: float, bend: Dictionary) -> Vector2:
+	if not bend.has("path"): return bend.axis
+	var before := point_at(bend.path, bend.distances, distance - 0.5)
+	var after := point_at(bend.path, bend.distances, distance + 0.5)
+	return before.direction_to(after)
 
 static func profile(rect: Rect2, axis_angle: float, pin: float, swing: float,
 		headings: PackedFloat32Array = PackedFloat32Array(), sections: Array = []) -> Dictionary:
@@ -55,13 +157,13 @@ static func profile(rect: Rect2, axis_angle: float, pin: float, swing: float,
 		var bent := false
 		var start := 0.0
 		var rest_heading := 0.0
+		var motion := section_motion(sections, headings, swing, count)
 		for i in count:
 			var end := length * (float(sections[i].end) if not sections.is_empty() else float(i + 1) / count)
 			var span := end - start
 			var step_limit := minf(deg_to_rad(58.0), span / maxf(1.0, width) * 0.82)
 			if not sections.is_empty(): rest_heading += float(sections[i].turn)
-			var dynamic := float(headings[i]) if i < headings.size() else swing * float(i + 1) / count
-			var delta := clampf(deg_to_rad(rest_heading + dynamic) - heading, -step_limit, step_limit)
+			var delta := clampf(deg_to_rad(rest_heading + motion[i]) - heading, -step_limit, step_limit)
 			var curvature := delta / span
 			chain.append({"center": center, "heading": heading, "curvature": curvature, "start": start, "end": end})
 			center += arc_step(span, heading, curvature)
@@ -76,6 +178,7 @@ static func profile(rect: Rect2, axis_angle: float, pin: float, swing: float,
 	return {"axis": axis, "normal": normal, "pin": pin, "length": length, "curvature": angle / length}
 
 static func tangent(point: Vector2, bend: Dictionary) -> float:
+	if bend.has("path"): return path_angle(section_distance(point, bend), bend.chain)
 	var axis: Vector2 = bend.axis
 	var distance := maxf(0, point.dot(axis) - float(bend.pin))
 	if bend.has("chain"):
@@ -94,6 +197,11 @@ static func arc_step(length: float, heading: float, curvature: float) -> Vector2
 	return Vector2(sin(turn), 2.0 * pow(sin(turn * 0.5), 2.0)).rotated(heading) / curvature
 
 static func deform(point: Vector2, bend: Dictionary) -> Vector2:
+	if bend.has("path"):
+		var distance := section_distance(point, bend)
+		if distance <= 0.0: return point
+		var center := point_at(bend.path, bend.distances, distance)
+		return section_center(distance, bend) + (point - center).rotated(path_angle(distance, bend.chain))
 	if bend.has("chain"):
 		var chain_axis: Vector2 = bend.axis
 		var lateral: Vector2 = bend.normal

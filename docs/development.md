@@ -75,9 +75,13 @@ docs/               使用、格式、构建、开发与验收文档
 运行视图只接收角色模型与贴图。游戏与桌面适配层相互独立。
 RigPop 工程不在运行时依赖外部 FlufflightDemo 目录。
 
-角色包导出的源码来自 `exporters/templates/` 中随应用发布的明文文件，构建时从当前
-运行源码同步，不依赖反向读取发布版编译脚本。修改运行组件后应重新同步模板或构建。
-创作应用构建与用户角色导出属于不同流程。
+`editor/app.gd` 负责文档状态、撤销和工作区协调。界面控件由 `editor/workspace_controls.gd`
+创建，PSD 和图片导入由 `editor/asset_import.gd` 负责，网格、胶水和物理编辑由
+`editor/mesh_editing.gd` 负责。编辑模块共用应用的文档事务，画布与检查器通过这些模块调用编辑命令。
+
+`exporters/runtime_sources.json` 是 Godot 角色包的运行源码清单。源码模式直接读取清单内的
+原文件。构建脚本为发布版编辑器生成 `exporters/generated/` 下的明文副本，该目录由 Git 忽略。
+调整运行时依赖时更新清单，再通过 `tools/build.ps1` 重新构建发布版。
 
 ## 验证
 
@@ -86,6 +90,9 @@ RigPop 工程不在运行时依赖外部 FlufflightDemo 目录。
 ```powershell
 # 将路径替换为自己的 Godot 4.7.2 console 程序。
 $godot = 'C:\Tools\Godot\Godot_v4.7.2-stable_win64_console.exe'
+
+# 完成构建后运行与 Windows Release 工作流相同的测试。
+./tools/test.ps1 -Godot $godot
 
 # 核心、编辑与导出回归。
 & $godot --headless --path . --script tests/run_tests.gd

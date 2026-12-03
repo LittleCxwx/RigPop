@@ -26,6 +26,8 @@ signal vertex_fixed(id: String, index: int)
 signal section_drag_started
 signal section_dragged(id: String, index: int, field: String, value: float)
 signal section_drag_finished
+signal section_selected
+signal physics_path_edited(id: String, path: Array)
 signal selection_changed(ids: PackedStringArray)
 signal tool_changed(tool: String)
 signal rotation_started
@@ -33,7 +35,7 @@ signal rotation_dragged(id: String, degrees: float)
 signal rotation_pivot_dragged(id: String, offset: Vector2)
 signal rotation_finished
 
-const SECTION_COLORS := [Color("6ae0f1"), Color("ffbf73"), Color("e898ff"), Color("8ee1ab")]
+const SECTION_COLORS := ThemeKit.PHYSICS_SECTION_COLORS
 
 var view: Node2D
 var ghost: Node2D
@@ -59,8 +61,18 @@ var last_offset := Vector2.ZERO
 var bounds := Rect2(-20, -40, 40, 48)
 var auto_fit := true
 var mesh_mode := false
-var sections_mode := false
+var sections_mode := false:
+	set(value):
+		sections_mode = value
+		if not value: path_editing = false
 var section_drag := {}
+var section_index := 0
+var section_key_edit := false
+var path_editing := false:
+	set(value):
+		path_editing = value
+		if view != null: view.neutral_bend_part = selected if value else ""
+		queue_redraw()
 var mesh_overlay := Node2D.new()
 var dragged_vertex := -1
 var glue_tool := false
@@ -107,7 +119,9 @@ func draw_mesh_overlay() -> void:
 		coverage.edges = ArtMesh.outline_edges(coverage.image, part.mesh, coverage.indices)
 	var layout := section_layout(part) if sections_mode else {}
 	var neutral := PackedVector2Array()
-	if not layout.is_empty(): neutral = ArtMesh.vertices(part, coverage.image.get_size())
+	if not layout.is_empty():
+		var pose := Character.pose(Character.find_action(view.model, view.action_id), part.id, view.frame)
+		neutral = ArtMesh.vertices(part, coverage.image.get_size(), {}, pose.get("mesh_offsets", {}))
 	for edge in coverage.edges:
 		var a := points[edge[0]]
 		var b := points[edge[1]]
@@ -118,8 +132,11 @@ func draw_mesh_overlay() -> void:
 		if glue_tool: ink = glue_color((ArtMesh.glue_weight(part.mesh, str(edge[0])) + ArtMesh.glue_weight(part.mesh, str(edge[1]))) * 0.5)
 		mesh_overlay.draw_line(a.lerp(b, edge[2]), a.lerp(b, edge[3]), ink, 1.0, true)
 	if not layout.is_empty():
-		draw_section_dividers(part, layout, coverage.image)
-		draw_section_handles(part, layout, coverage, points)
+		if path_editing and layout.profile.has("path"):
+			draw_path_points(layout)
+		else:
+			draw_section_dividers(part, layout, coverage.image)
+			draw_section_handles(part, layout, coverage, points)
 		return
 	for i in mesh_handles(part, coverage):
 		var weight := ArtMesh.glue_weight(part.mesh, str(i))
@@ -274,7 +291,8 @@ func section_layout(part: Dictionary) -> Dictionary:
 	var profile: Dictionary = view.bends.get(part.id, {})
 	if not transforms.has(part.id) or not profile.has("chain"): return {}
 	var t: Transform2D = transforms[part.id]
-	return {"transform": t, "profile": profile, "rect": view.physics_rect(part, texture)}
+	return {"transform": t, "profile": profile, "rect": view.physics_rect(part, texture),
+		"dimensions": texture.get_size(), "pivot": Character.vec(part.pivot)}
 
 func section_to_screen(t: Transform2D, point: Vector2) -> Vector2:
 	var world := t * point
@@ -284,12 +302,11 @@ func section_to_screen(t: Transform2D, point: Vector2) -> Vector2:
 func section_handles(layout: Dictionary) -> Array:
 	var handles := []
 	var profile: Dictionary = layout.profile
-	var axis: Vector2 = profile.axis
-	var pin: float = profile.pin
 	for segment in profile.chain:
 		var t: Transform2D = layout.transform
-		var center := section_to_screen(t, Bending.deform(axis * (pin + float(segment.start)), profile))
+		var center := section_to_screen(t, Bending.section_center(segment.start, profile))
 		var local_angle := float(segment.heading) + float(segment.curvature) * (float(segment.end) - float(segment.start))
+		var axis := Bending.section_axis(segment.start, profile)
 		var facing := t.basis_xform(axis.rotated(local_angle)).normalized()
 		if view.mirrored: facing.x = -facing.x
 		var length := clampf((float(segment.end) - float(segment.start)) * zoom * 0.68, 15.0, 32.0)
@@ -297,9 +314,8 @@ func section_handles(layout: Dictionary) -> Array:
 	return handles
 
 func draw_section_edge(edge: Array, a: Vector2, b: Vector2, neutral: PackedVector2Array, profile: Dictionary) -> void:
-	var axis: Vector2 = profile.axis
-	var start := neutral[edge[0]].dot(axis) - float(profile.pin)
-	var end := neutral[edge[1]].dot(axis) - float(profile.pin)
+	var start := Bending.section_distance(neutral[edge[0]], profile)
+	var end := Bending.section_distance(neutral[edge[1]], profile)
 	var cuts: Array[float] = [edge[2], edge[3]]
 	if not is_equal_approx(start, end):
 		for span in profile.chain:
@@ -316,19 +332,23 @@ func draw_section_edge(edge: Array, a: Vector2, b: Vector2, neutral: PackedVecto
 
 func draw_section_dividers(part: Dictionary, layout: Dictionary, image: Image) -> void:
 	var profile: Dictionary = layout.profile
-	var normal: Vector2 = profile.normal
-	var axis: Vector2 = profile.axis
-	var low := INF
-	var high := -INF
-	for corner in Bending.corners(layout.rect):
-		low = minf(low, corner.dot(normal))
-		high = maxf(high, corner.dot(normal))
-	var steps := clampi(ceili((high - low) * 1.5), 1, 512)
 	var pivot := Character.vec(part.pivot)
 	var size_in_pixels := Vector2(image.get_size())
 	for i in profile.chain.size():
 		var segment: Dictionary = profile.chain[i]
-		var line := axis * (float(profile.pin) + float(segment.start))
+		var distance := float(segment.start)
+		var axis := Bending.section_axis(distance, profile)
+		var normal := Vector2(-axis.y, axis.x)
+		var line: Vector2 = Bending.point_at(profile.path, profile.distances, distance) if profile.has("path") else profile.axis * (float(profile.pin) + distance)
+		var low := INF
+		var high := -INF
+		for corner in Bending.corners(layout.rect):
+			var projected := (corner - line).dot(normal)
+			low = minf(low, projected)
+			high = maxf(high, projected)
+		var steps := clampi(ceili((high - low) * 1.5), 1, 512)
+		var center := Bending.section_center(distance, profile)
+		var bent_normal := normal.rotated(float(segment.heading))
 		var color: Color = SECTION_COLORS[i % SECTION_COLORS.size()]
 		var first := -1
 		for j in range(steps + 1):
@@ -336,10 +356,10 @@ func draw_section_dividers(part: Dictionary, layout: Dictionary, image: Image) -
 			if j < steps and ArtMesh.opaque(image, (midpoint + pivot) / size_in_pixels):
 				if first < 0: first = j
 			elif first >= 0:
-				var a := line + normal * lerpf(low, high, float(first) / steps)
-				var b := line + normal * lerpf(low, high, float(j) / steps)
-				mesh_overlay.draw_line(section_to_screen(layout.transform, Bending.deform(a, profile)),
-					section_to_screen(layout.transform, Bending.deform(b, profile)), color, 2.0, true)
+				var a := center + bent_normal * lerpf(low, high, float(first) / steps)
+				var b := center + bent_normal * lerpf(low, high, float(j) / steps)
+				mesh_overlay.draw_line(section_to_screen(layout.transform, a),
+					section_to_screen(layout.transform, b), color, 2.0, true)
 				first = -1
 
 func draw_section_handles(part: Dictionary, layout: Dictionary, coverage: Dictionary, mesh_points: PackedVector2Array) -> void:
@@ -347,18 +367,22 @@ func draw_section_handles(part: Dictionary, layout: Dictionary, coverage: Dictio
 		if ArtMesh.glue_weight(part.mesh, key) > 0 and coverage.active.has(int(key)):
 			mesh_overlay.draw_circle(mesh_points[int(key)], 2.8, Color("ff8fc7"))
 	var profile: Dictionary = layout.profile
-	var axis: Vector2 = profile.axis
-	var end := section_to_screen(layout.transform, Bending.deform(axis * (float(profile.pin) + float(profile.length)), profile))
 	var handles := section_handles(layout)
 	for i in handles.size():
 		var handle: Dictionary = handles[i]
 		var start: Vector2 = handle.circle
 		var tip: Vector2 = handle.arrow
-		var next: Vector2 = handles[i + 1].circle if i + 1 < handles.size() else end
 		var facing: Vector2 = handle.direction
 		var color: Color = SECTION_COLORS[i % SECTION_COLORS.size()]
-		mesh_overlay.draw_line(start, next, Color("202333"), 4.0, true)
-		mesh_overlay.draw_line(start, next, Color(color, 0.6), 2.0, true)
+		var segment: Dictionary = profile.chain[i]
+		var guide := PackedVector2Array([start])
+		if profile.has("path"):
+			for station: float in profile.stations:
+				if station > float(segment.start) and station < float(segment.end):
+					guide.append(section_to_screen(layout.transform, Bending.section_center(station, profile)))
+		guide.append(section_to_screen(layout.transform, Bending.section_center(segment.end, profile)))
+		mesh_overlay.draw_polyline(guide, Color("202333"), 4.0, true)
+		mesh_overlay.draw_polyline(guide, Color(color, 0.85), 2.0, true)
 		mesh_overlay.draw_line(start, tip, Color("202333"), 4.2, true)
 		mesh_overlay.draw_line(start, tip, color, 2.0, true)
 		var wing := facing.orthogonal() * 4.0
@@ -369,6 +393,7 @@ func draw_section_handles(part: Dictionary, layout: Dictionary, coverage: Dictio
 		mesh_overlay.draw_circle(center, 6.2, Color("1e2536"))
 		mesh_overlay.draw_arc(center, 5.0, 0.0, TAU, 24, color, 1.7, true)
 		if section_drag.get("index", -1) == i: mesh_overlay.draw_circle(center, 2.4, color)
+		elif i == section_index: mesh_overlay.draw_arc(center, 8.0, 0.0, TAU, 24, color, 1.2, true)
 
 func start_section_drag(position: Vector2, axis_tool: bool) -> bool:
 	var part := Character.find_part(view.model, selected)
@@ -387,10 +412,18 @@ func start_section_drag(position: Vector2, axis_tool: bool) -> bool:
 				index = i
 				is_arrow = key == "arrow"
 	if index < 0: return false
+	section_index = index
+	section_selected.emit()
 	var spring: Dictionary = part.spring
-	var field := ("axis_angle" if axis_tool and index == 0 else "turn") if is_arrow else ("pin" if index == 0 else "end")
+	var curved: bool = layout.profile.has("path")
+	if curved and index == 0 and not is_arrow: return true
+	var field := ("axis_angle" if axis_tool and index == 0 and not curved else "turn") if is_arrow else ("pin" if index == 0 else "end")
 	var ref_index := index - 1 if field == "end" else index
 	var initial: float = spring.get(field, 0.0) if field in ["axis_angle", "pin"] else spring.sections[ref_index][field]
+	if field == "turn" and section_key_edit:
+		var clip := Character.find_action(view.model, view.action_id)
+		var pose := Character.pose(clip, part.id, view.frame)
+		initial = clampf(initial + float(pose.get("bend_turns", {}).get(str(ref_index), 0.0)), -58.0, 58.0)
 	section_drag = {"id": part.id, "index": index, "field": field, "ref_index": ref_index,
 		"initial": initial, "mouse": position, "center": handles[index].circle, "layout": layout}
 	section_drag_started.emit()
@@ -414,7 +447,14 @@ func move_section_handle(position: Vector2) -> void:
 		var t: Transform2D = layout.transform
 		var offset: Vector2 = (position - section_drag.mouse) / zoom
 		if view.mirrored: offset.x = -offset.x
-		var delta := t.affine_inverse().basis_xform(offset).dot(profile.axis)
+		var local := t.affine_inverse().basis_xform(offset)
+		var delta := 0.0
+		if profile.has("path"):
+			var original_distance := float(section_drag.initial) * float(profile.length)
+			var center := Bending.section_center(original_distance, profile)
+			delta = Bending.projected_distance(center + local, profile.moved, profile.stations) - original_distance
+		else:
+			delta = local.dot(profile.axis)
 		if field == "pin":
 			value = clampf(value + delta, 0.0, maxf(0.0, float(profile.pin) + float(profile.length) - 2.0))
 		else:
@@ -428,6 +468,75 @@ func finish_section_drag() -> void:
 	if section_drag.is_empty(): return
 	section_drag.clear()
 	section_drag_finished.emit()
+
+func path_screen_points(layout: Dictionary) -> PackedVector2Array:
+	var result := PackedVector2Array()
+	for point: Vector2 in layout.profile.path:
+		result.append(section_to_screen(layout.transform, point))
+	return result
+
+func draw_path_points(layout: Dictionary) -> void:
+	var points := path_screen_points(layout)
+	mesh_overlay.draw_polyline(points, Color("212333"), 5.0, true)
+	mesh_overlay.draw_polyline(points, Color("e3dcff"), 2.4, true)
+	for i in points.size():
+		var color := Color("6ae0f1") if i == 0 else (Color("ffbf73") if i == points.size() - 1 else Color("e3dcff"))
+		mesh_overlay.draw_circle(points[i], 5.5, Color("1e2536"), true, -1.0, true)
+		mesh_overlay.draw_circle(points[i], 3.4, color, true, -1.0, true)
+
+func start_path_edit(position: Vector2, add_point: bool, remove_point: bool = false) -> void:
+	var part := Character.find_part(view.model, selected)
+	var layout := section_layout(part)
+	if layout.is_empty() or not layout.profile.has("path"): return
+	var points := path_screen_points(layout)
+	var index := -1
+	var nearest := 9.0
+	for i in points.size():
+		var distance := position.distance_to(points[i])
+		if distance >= nearest: continue
+		index = i
+		nearest = distance
+	var path: Array = part.spring.path.duplicate(true)
+	if remove_point:
+		if index <= 0 or index >= path.size() - 1: return
+		path.remove_at(index)
+	elif add_point:
+		if index >= 0 or path.size() >= Bending.MAX_PATH_POINTS: return
+		nearest = 12.0
+		var projected := Vector2.ZERO
+		for i in range(1, points.size()):
+			var point := Geometry2D.get_closest_point_to_segment(position, points[i - 1], points[i])
+			var distance := position.distance_to(point)
+			if distance >= nearest: continue
+			projected = point
+			index = i
+			nearest = distance
+		if index < 0: return
+		var uv := path_uv(projected, layout)
+		path.insert(index, [uv.x, uv.y])
+	else:
+		if index < 0: return
+		section_drag = {"id": part.id, "index": index, "layout": layout, "field": "path"}
+	if not Character.valid_physics_path(path): return
+	section_drag_started.emit()
+	if add_point or remove_point:
+		physics_path_edited.emit(part.id, path)
+		section_drag_finished.emit()
+
+func path_uv(position: Vector2, layout: Dictionary) -> Vector2:
+	var world := (position - origin()) / zoom
+	if view.mirrored: world.x = -world.x
+	var t: Transform2D = layout.transform
+	var point: Vector2 = t.affine_inverse() * world + layout.pivot
+	return (point / layout.dimensions).clamp(Vector2.ZERO, Vector2.ONE)
+
+func move_path_point(position: Vector2) -> void:
+	var part := Character.find_part(view.model, section_drag.id)
+	if not part.get("spring", {}).has("path"): return
+	var path: Array = part.spring.path.duplicate(true)
+	var point := path_uv(position, section_drag.layout)
+	path[int(section_drag.index)] = [point.x, point.y]
+	if Character.valid_physics_path(path): physics_path_edited.emit(part.id, path)
 
 func glue_color(weight: float) -> Color:
 	return Color("faf4ff").lerp(Color("850d69"), weight)
@@ -550,6 +659,11 @@ func begin_preview(position: Vector2, move_glue_target: bool) -> bool:
 func end_preview() -> void:
 	preview_dragging = false
 
+func clear_preview() -> void:
+	end_preview()
+	view.preview_part = ""
+	view.preview_offset = Vector2.ZERO
+
 func _process(delta: float) -> void:
 	if view == null or view.preview_part.is_empty(): return
 	if not preview_dragging:
@@ -607,17 +721,29 @@ func update_view(model: Dictionary, textures: Dictionary, action: String, frame:
 		if not transforms.has(p.id): continue
 		# Include swapped artwork without changing the camera on every frame.
 		var assets := {str(p.asset): true}
+		var sweep: bool = tool == "rotate" and p.id == selected
 		for key in clip.get("tracks", {}).get(p.id, []):
 			if key.has("asset"): assets[str(key.asset)] = true
+			if key.has("rotation") and (key.get("rotation_spin", false) or clip.get("rotation_interpolation") == "continuous"):
+				sweep = true
+		var pivot := Character.vec(p.pivot)
+		var center := Character.rotation_pivot(p)
+		var radius := 0.0
 		for asset in assets:
 			if not textures.has(asset): continue
 			var tex: Texture2D = textures[asset]
 			for point in [Vector2.ZERO, Vector2(tex.get_width(), 0), tex.get_size(), Vector2(0, tex.get_height())]:
-				var pos: Vector2 = transforms[p.id] * (point - Character.vec(p.pivot))
+				var local: Vector2 = point - pivot
+				var pos: Vector2 = transforms[p.id] * local
+				if sweep: radius = maxf(radius, local.distance_to(center))
 				if first:
 					bounds = Rect2(pos, Vector2.ZERO)
 					first = false
 				else: bounds = bounds.expand(pos)
+		if radius > 0.0:
+			var world_center: Vector2 = transforms[p.id] * center
+			var extent := Vector2.ONE * radius
+			bounds = bounds.merge(Rect2(world_center - extent, extent * 2.0))
 	if dragging or dragged_vertex >= 0 or not glue_stroke_points.is_empty() or not rotation_drag.is_empty():
 		pan += previous_origin - origin()
 	elif auto_fit:
@@ -626,6 +752,10 @@ func update_view(model: Dictionary, textures: Dictionary, action: String, frame:
 	view.textures = textures
 	view.action_id = action
 	view.frame = frame
+	if path_editing:
+		var spring: Dictionary = Character.find_part(model, selected).get("spring", {})
+		if not spring.has("path") or not spring.has("sections"): path_editing = false
+	view.neutral_bend_part = selected if path_editing else ""
 	if not preserve_motion and view.preview_part.is_empty(): view.secondary.reset()
 	view.refresh_effects()
 	view.position = origin()
@@ -764,6 +894,9 @@ func _gui_input(event: InputEvent) -> void:
 		elif event.button_index == MOUSE_BUTTON_MIDDLE:
 			if event.pressed and not dragging and dragged_vertex < 0: pan_button = MOUSE_BUTTON_MIDDLE
 			elif not event.pressed and pan_button == MOUSE_BUTTON_MIDDLE: pan_button = 0
+		elif event.button_index == MOUSE_BUTTON_RIGHT and event.pressed and sections_mode and path_editing:
+			start_path_edit(event.position, false, true)
+			accept_event()
 		elif event.button_index == MOUSE_BUTTON_RIGHT and event.pressed and mesh_mode and not sections_mode:
 			var part := Character.find_part(view.model, selected)
 			var index := mesh_vertex_at(part, event.position)
@@ -796,9 +929,14 @@ func _gui_input(event: InputEvent) -> void:
 						apply_selection(hits, event.shift_pressed, event.alt_pressed)
 					accept_event()
 					return
-				if sections_mode and mesh_mode and start_section_drag(event.position, event.alt_pressed):
-					accept_event()
-					return
+				if sections_mode and mesh_mode:
+					if path_editing:
+						start_path_edit(event.position, event.double_click)
+						accept_event()
+						return
+					if start_section_drag(event.position, event.alt_pressed):
+						accept_event()
+						return
 				var edit_vertices := mesh_mode and not sections_mode
 				if edit_vertices and not glue_tool and (adding_vertex or event.double_click):
 					if add_vertex_at(event.position): adding_vertex = false
@@ -867,7 +1005,8 @@ func _gui_input(event: InputEvent) -> void:
 			view.preview_offset = offset.round() if view.pixel_grid_enabled() else offset
 			queue_redraw()
 		elif not section_drag.is_empty():
-			move_section_handle(event.position)
+			if section_drag.field == "path": move_path_point(event.position)
+			else: move_section_handle(event.position)
 		elif not glue_stroke_points.is_empty():
 			brush_glue(event.position, glue_erase or event.alt_pressed)
 		elif dragged_vertex >= 0:

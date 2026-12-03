@@ -599,7 +599,7 @@ func _run() -> void:
 	sheet.fill_rect(Rect2i(8, 0, 8, 8), Color("f18b80"))
 	var sheet_path := output.path_join("sheet.png")
 	sheet.save_png(sheet_path)
-	app.accept_image(sheet_path)
+	app.asset_import.accept_image(sheet_path)
 	var import_dialog: ConfirmationDialog
 	for child in app.get_children():
 		if child is ConfirmationDialog and child.title.begins_with("导入预览"): import_dialog = child
@@ -632,7 +632,7 @@ func _run() -> void:
 	app.select_part("head")
 	app.pixel.tool = "pencil"
 	app.pixel.color = Color("ff0077")
-	var pixel_pos: Vector2 = app.pixel.origin() + Vector2(7.5, 8.5) * app.pixel.zoom
+	var pixel_pos: Vector2 = app.pixel.layer_to_screen(Vector2(7.5, 8.5))
 	var press := InputEventMouseButton.new()
 	press.button_index = MOUSE_BUTTON_LEFT
 	press.position = pixel_pos

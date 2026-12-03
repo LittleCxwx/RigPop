@@ -34,17 +34,17 @@ func _ready() -> void:
 	add_child(card)
 	var col := VBoxContainer.new()
 	col.add_theme_constant_override("separation", 12)
-	app.inset(card, 20, 20, 18, 16).add_child(col)
+	app.controls.inset(card, 20, 20, 18, 16).add_child(col)
 	var title := HBoxContainer.new()
 	col.add_child(title)
-	title.add_child(app.label("控制绑定", 16, ThemeKit.INK))
-	app.expand(title)
-	app.tool_button(title, "new", "添加绑定", add_binding)
+	title.add_child(app.controls.label("控制绑定", 16, ThemeKit.INK))
+	app.controls.expand(title)
+	app.controls.tool_button(title, "new", "添加绑定", add_binding)
 	var header := HBoxContainer.new()
 	header.add_theme_constant_override("separation", 8)
 	col.add_child(header)
 	for i in 4:
-		var caption: Label = app.label(["设备", "按键", "触发", "动作"][i], 11, ThemeKit.MUTED)
+		var caption: Label = app.controls.label(["设备", "按键", "触发", "动作"][i], 11, ThemeKit.MUTED)
 		caption.custom_minimum_size.x = [80, 126, 92, 170][i]
 		if i == 3: caption.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		header.add_child(caption)
@@ -56,7 +56,7 @@ func _ready() -> void:
 	rows.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	rows.add_theme_constant_override("separation", 7)
 	scroll.add_child(rows)
-	warning = app.label("", 12, ThemeKit.SIGNAL)
+	warning = app.controls.label("", 12, ThemeKit.SIGNAL)
 	warning.custom_minimum_size = Vector2(0, 32)
 	warning.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	col.add_child(warning)
@@ -65,8 +65,8 @@ func _ready() -> void:
 	footer.alignment = BoxContainer.ALIGNMENT_END
 	footer.add_theme_constant_override("separation", 8)
 	col.add_child(footer)
-	var cancel: Button = app.outline_button(footer, "取消", close)
-	app.primary_button(footer, "应用绑定", apply)
+	var cancel: Button = app.controls.outline_button(footer, "取消", close)
+	app.controls.primary_button(footer, "应用绑定", apply)
 	resized.connect(fit)
 	fit()
 	render()
@@ -108,7 +108,7 @@ func render() -> void:
 			key.select(MOUSE_KEYS.find(binding.key))
 			key.item_selected.connect(func(i: int) -> void: binding.key = MOUSE_KEYS[i])
 		else:
-			var key: Button = app.outline_button(row, binding.key, func() -> void: pass)
+			var key: Button = app.controls.outline_button(row, binding.key, func() -> void: pass)
 			key.custom_minimum_size.x = 126
 			key.tooltip_text = "点击后按下键盘按键；Esc 取消"
 			key.pressed.connect(func() -> void:
@@ -129,7 +129,7 @@ func render() -> void:
 			binding.command = commands[i]
 			binding.gesture = "hold" if binding.command.begins_with("move_") else "tap"
 			render.call_deferred())
-		app.tool_button(row, "trash", "移除此绑定", func() -> void:
+		app.controls.tool_button(row, "trash", "移除此绑定", func() -> void:
 			bindings.erase(binding)
 			render.call_deferred())
 

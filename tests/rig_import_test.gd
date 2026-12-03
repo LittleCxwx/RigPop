@@ -78,7 +78,7 @@ func run() -> void:
 			check(Rect2(Vector2.ZERO, app.stage.size).encloses(framed), "large character fits resized workspace " + str(size))
 			root.get_texture().get_image().save_png(output.path_join("lingxi_%dx%d.png" % [size.x, size.y]))
 	var old_id: String = app.doc.model.id
-	app.apply_psd(source, reader, entries, Rig.BIPED)
+	app.asset_import.apply_psd(source, reader, entries, Rig.BIPED)
 	check(app.doc.model.parts.size() == 4 and app.doc.model.rig == Rig.BIPED, "editor imports selected rig and every chosen layer")
 	check(app.doc.model.bindings[0].command == "move_left", "PSD import retains movement commands")
 	check(app.doc.sources.size() == 1 and app.doc.path.is_empty(), "PSD source retained in new editable project")
@@ -94,7 +94,7 @@ func run() -> void:
 	check(exported.error.is_empty(), "imported character exports to independent Godot project")
 	check(not DirAccess.dir_exists_absolute(str(exported.path).path_join("characters/%s/sources" % app.doc.model.id)), "runtime export excludes original PSD")
 	var before_append: Dictionary = app.doc.snapshot()
-	app.append_psd_layers(source, reader.layers, [reader.layers[1]])
+	app.asset_import.append_psd_layers(source, reader.layers, [reader.layers[1]])
 	check(app.doc.model.parts.size() == 5 and app.doc.model.id == before_append.model.id
 		and app.doc.model.actions == before_append.model.actions and app.doc.model.bindings == before_append.model.bindings,
 		"appending PSD layers preserves the character, actions, and bindings")

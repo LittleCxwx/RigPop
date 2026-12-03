@@ -36,6 +36,9 @@ python ./tools/download_windows_template.py
 # 构建创作应用和桌宠宿主。
 ./tools/build.ps1 -Godot $godot
 
+# 执行与 GitHub Actions 相同的源码检查。
+./tools/test.ps1 -Godot $godot
+
 # 打包并在源码目录之外解压、执行成品自检。
 ./tools/package.ps1
 ./tools/verify_package.ps1
@@ -93,6 +96,8 @@ git push origin v0.1.3
 版本不一致时不要只重新运行旧标签；旧标签仍指向旧提交。应提交修正后使用新的版本标签。
 工作流在 Windows 上下载锁定版本的 Godot 和模板、构建、执行源码检查、打包、验证成品，
 通过后建立标为预览版的 GitHub Release，并附上 ZIP 和 SHA-256 文件。
+构建和验证任务使用只读仓库权限。标签对应的发布任务下载通过验证的构建产物，并使用
+`contents: write` 发布附件。
 同名 Release 已存在时只替换 ZIP 与校验附件，保留其标题、notes 和发布状态。
 使用仓库自动提供的 `GITHUB_TOKEN`，不需要在源码中写入私人令牌。
 

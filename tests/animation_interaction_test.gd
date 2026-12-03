@@ -1,6 +1,9 @@
 extends SceneTree
 
 const Character = preload("res://core/character.gd")
+const ArtMesh = preload("res://core/art_mesh.gd")
+const Glue = preload("res://core/accessory_glue.gd")
+const PhysicsSimulation = preload("res://editor/physics_simulation.gd")
 const ActionPlayer = preload("res://core/action_player.gd")
 const Router = preload("res://core/input_router.gd")
 const Store = preload("res://services/project_store.gd")
@@ -52,6 +55,301 @@ func screenshot(name: String) -> void:
 	if DisplayServer.get_name() == "headless": return
 	await RenderingServer.frame_post_draw
 	root.get_texture().get_image().save_png(output.path_join(name + ".png"))
+
+func check_mesh_animation() -> void:
+	app.new_character("empty")
+	app.add_part()
+	var id: String = app.selected
+	var part := Character.find_part(app.doc.model, id)
+	app.doc.images[part.asset].fill(Color("498dc4"))
+	app.doc.refresh_textures()
+	part.mesh = ArtMesh.create(2, 2)
+	var clip := Character.find_action(app.doc.model, "idle")
+	clip.interpolation = "linear"
+	app.seek(0)
+	app.insert_key()
+	app.seek(4)
+	app.key_edit = true
+	app.stage.set_tool("move")
+	app.stage.mesh_mode = true
+	app.update_canvas()
+	await process_frame
+	var vertex: Vector2 = app.stage.global_position + app.stage.mesh_screen_points(part)[4]
+	await drag(vertex, vertex + Vector2(app.stage.zoom * 2, 0))
+	var final_pose := Character.pose(clip, id, 4)
+	expect(final_pose.has("mesh_offsets") and part.mesh.offsets.is_empty(), "vertex drag records a key without modifying the base mesh")
+	var final_offset := Character.vec(final_pose.get("mesh_offsets", {}).get("4", [0, 0]))
+	expect(final_offset.is_equal_approx(Vector2(0.125, 0)), "mesh key stores normalized vertex movement")
+	var view: Node2D = app.stage.view
+	view.frame = 2
+	view.pose_transforms()
+	var neutral := ArtMesh.vertices(part, Vector2(16, 16))
+	expect(view.mesh_points[id][4].is_equal_approx(neutral[4] + Vector2(1, 0)), "shared runtime interpolates mesh vertices between keys")
+	clip.interpolation = "step"
+	view.pose_transforms()
+	expect(view.mesh_points[id][4].is_equal_approx(neutral[4]), "step interpolation holds the earlier mesh shape")
+	clip.interpolation = "smooth"
+	view.frame = 1
+	view.pose_transforms()
+	expect(view.mesh_points[id][4].is_equal_approx(neutral[4] + Vector2(0.3125, 0)), "smooth interpolation eases mesh motion")
+	app.update_canvas()
+	app.undo()
+	clip = Character.find_action(app.doc.model, "idle")
+	expect(not Character.pose(clip, id, 4).has("mesh_offsets"), "one undo removes the mesh key")
+	app.redo()
+	clip = Character.find_action(app.doc.model, "idle")
+	part = Character.find_part(app.doc.model, id)
+	expect(Character.pose(clip, id, 4).get("mesh_offsets", {}).has("4"), "redo restores the animated shape")
+	app.mesh_editing.add_mesh_vertex(id, Vector2(0.33, 0.28))
+	expect(Character.pose(clip, id, 4).get("mesh_offsets", {}).has("9"), "inserting a vertex inherits the existing animated shape")
+	app.mesh_editing.delete_mesh_vertex(id, 1)
+	var remapped: Dictionary = Character.pose(clip, id, 4).get("mesh_offsets", {})
+	expect(remapped.has("3") and remapped.has("8") and Character.validate(app.doc.model).is_empty(), "deleting a vertex remaps animation indices")
+	app.move_key(id, 4, 5)
+	expect(Character.pose(clip, id, 5).get("mesh_offsets", {}) == remapped, "timeline moves shape data with its key")
+	var directory := output.path_join("mesh-editable")
+	var reopened := Store.new()
+	expect(app.doc.save_to(directory).is_empty() and reopened.open_file(directory.path_join("character.rigpop.json")).is_empty(),
+		"animated mesh project saves and reopens")
+	var restored: Dictionary = Character.pose(Character.find_action(reopened.model, "idle"), id, 5).get("mesh_offsets", {})
+	var shape_matches := restored.size() == remapped.size()
+	for vertex_id in remapped:
+		shape_matches = shape_matches and restored.has(vertex_id) and Character.vec(restored[vertex_id]).is_equal_approx(Character.vec(remapped[vertex_id]))
+	expect(shape_matches, "mesh keys round-trip through project files")
+	app.mesh_editing.reset_mesh(part)
+	expect(Character.pose(clip, id, 5).get("mesh_offsets", {}).is_empty(), "reset writes a neutral shape at the current key")
+	app.undo()
+	part = Character.find_part(app.doc.model, id)
+	app.mesh_editing.remove_mesh(part)
+	clip = Character.find_action(app.doc.model, "idle")
+	expect(not Character.pose(clip, id, 5).has("mesh_offsets") and Character.validate(app.doc.model).is_empty(),
+		"removing a mesh clears its shape data and leaves a valid ordinary key")
+
+func check_curved_sections() -> void:
+	app.new_character("empty")
+	app.add_part()
+	var id: String = app.selected
+	var part := Character.find_part(app.doc.model, id)
+	part.pivot = [5, 36]
+	part.spring = Glue.spring_preset("tail")
+	part.spring.pin = 0.0
+	var art := Image.create_empty(64, 48, false, Image.FORMAT_RGBA8)
+	var outline := PackedVector2Array([Vector2(4, 36), Vector2(27, 36), Vector2(42, 25), Vector2(42, 11), Vector2(34, 5)])
+	for i in range(1, outline.size()):
+		var steps := ceili(outline[i - 1].distance_to(outline[i]))
+		for j in range(steps + 1):
+			var center := Vector2i(outline[i - 1].lerp(outline[i], float(j) / steps).round())
+			art.fill_rect(Rect2i(center - Vector2i(2, 2), Vector2i(5, 5)), Color("e29462"))
+	app.doc.images[part.asset] = art
+	app.doc.refresh_textures()
+	app.mesh_editing.show_physics_sections(part)
+	await process_frame
+	var path: Array = part.spring.get("path", [])
+	expect(Character.valid_physics_path(path) and path.size() > 2, "alpha tracing follows the turns of a curved tail")
+	if path.size() < 3: return
+	var neutral := Glue.path_profile(path, art.get_size(), Character.vec(part.pivot), part.spring.sections)
+	var follows_art := true
+	for i in 17:
+		var local := Glue.section_center(float(neutral.length) * i / 16, neutral)
+		follows_art = follows_art and art.get_pixelv(Vector2i((local + Character.vec(part.pivot)).floor())).a > 0.0
+	expect(follows_art, "automatic centerline stays inside the painted silhouette")
+	var source := ArtMesh.vertices(part, art.get_size())
+	var still := ArtMesh.vertices(part, art.get_size(), neutral)
+	var movement := Glue.path_profile(path, art.get_size(), Character.vec(part.pivot), part.spring.sections, PackedFloat32Array([0, 8, -10, 20]))
+	var moving := ArtMesh.vertices(part, art.get_size(), movement)
+	var stable := true
+	for i in source.size(): stable = stable and source[i].is_equal_approx(still[i])
+	expect(stable and moving != still, "curved physics preserves rest art and bends with dynamic angles")
+	expect(Glue.section_center(0.0, neutral).is_equal_approx(Glue.section_center(0.0, movement)), "path root anchors the bend")
+	var stage: Control = app.stage
+	var layout: Dictionary = stage.section_layout(part)
+	var previous_end: float = part.spring.sections[0].end
+	var center: Vector2 = stage.global_position + stage.section_handles(layout)[1].circle
+	var target: Vector2 = stage.global_position + stage.section_to_screen(layout.transform, Glue.section_center(neutral.length * 0.31, neutral))
+	await drag(center, target)
+	expect(is_equal_approx(float(part.spring.sections[0].end), 0.31) and previous_end < part.spring.sections[0].end,
+		"dragging a division changes its distance along the trajectory")
+	await screenshot("curved_sections")
+	app.mesh_editing.toggle_physics_path_editor(part)
+	await process_frame
+	layout = stage.section_layout(part)
+	var points: PackedVector2Array = stage.path_screen_points(layout)
+	var original_path: Array = path.duplicate(true)
+	await drag(stage.global_position + points[1], stage.global_position + points[1] + Vector2(0, -stage.zoom))
+	expect(part.spring.path != original_path, "canvas control points edit the saved trajectory")
+	var saved_path: Array = part.spring.path.duplicate(true)
+	app.undo()
+	part = Character.find_part(app.doc.model, id)
+	expect(part.spring.path == original_path, "path edits undo as a single gesture")
+	app.redo()
+	part = Character.find_part(app.doc.model, id)
+	expect(part.spring.path == saved_path, "redo restores the edited trajectory")
+	await screenshot("curved_path_edit")
+	layout = stage.section_layout(part)
+	points = stage.path_screen_points(layout)
+	var longest := 1
+	for i in range(2, points.size()):
+		if points[i].distance_squared_to(points[i - 1]) > points[longest].distance_squared_to(points[longest - 1]): longest = i
+	var split := points[longest - 1].lerp(points[longest], 0.5)
+	stage.start_path_edit(split, true)
+	expect(part.spring.path.size() == saved_path.size() + 1, "double click inserts a control point on the path")
+	stage.start_path_edit(split, false, true)
+	expect(part.spring.path == saved_path, "right click removes the inserted control point")
+	var project := output.path_join("curved-editable")
+	var reopened := Store.new()
+	expect(app.doc.save_to(project).is_empty() and reopened.open_file(project.path_join("character.rigpop.json")).is_empty()
+		and Character.valid_physics_path(Character.find_part(reopened.model, id).spring.path), "curved paths round-trip through project files")
+	await check_tail_playback(part)
+	app.add_part()
+	expect(not stage.path_editing, "switching to an unrelated layer leaves path editing")
+
+func check_physics_simulator() -> void:
+	app.new_character("oc")
+	app.select_part("tail")
+	var tail := Character.find_part(app.doc.model, "tail")
+	app.inspector_panel.show_page("部件")
+	await process_frame
+	var regular: SpinBox = app.inspector.find_children("*", "SpinBox", true, false)[0]
+	var initial := regular.value
+	var change_count: int = app.history.undo_stack.size()
+	var point := regular.get_line_edit().get_global_rect().get_center()
+	mouse(point, true)
+	var motion := InputEventMouseMotion.new()
+	motion.position = point + Vector2(0, -15)
+	motion.global_position = motion.position
+	motion.relative = Vector2(0, -15)
+	motion.button_mask = MOUSE_BUTTON_MASK_LEFT
+	root.push_input(motion)
+	expect(is_equal_approx(regular.value, initial + 5.0) and app.history.undo_stack.size() == change_count,
+		"dragging a normal number changes the displayed value without adding intermediate undo entries")
+	mouse(motion.position, false)
+	expect(is_equal_approx(float(tail.position[0]), initial + 5.0) and app.history.undo_stack.size() == change_count + 1,
+		"releasing the number writes one undoable document edit")
+	await drag(point, point + Vector2(0, 12))
+	expect(is_equal_approx(regular.value, initial + 1.0), "dragging down decreases the numeric value")
+	await click(point)
+	regular.get_line_edit().text = str(initial)
+	regular.apply()
+	expect(is_equal_approx(float(tail.position[0]), initial), "numeric fields still accept direct text entry")
+
+	var original: Dictionary = tail.spring.duplicate(true)
+	root.size = Vector2i(960, 640)
+	app.mesh_editing.show_physics_simulation(tail)
+	await process_frame
+	await process_frame
+	var dialog: PhysicsSimulation
+	for child in app.get_children():
+		if child is PhysicsSimulation: dialog = child
+	expect(dialog != null and dialog.visible, "selected accessory opens a dedicated physics simulator")
+	if dialog == null: return
+	expect(root.get_visible_rect().encloses(Rect2(Vector2(dialog.position), Vector2(dialog.size))),
+		"physics panel fits the minimum editor window")
+	dialog.set_process(false)
+	for _tick in 60: dialog.simulate(1.0 / 120.0)
+	var last: int = dialog.draft.spring.sections.size() - 1
+	expect(absf(dialog.offsets[0]) > 0.5 and dialog.view.bends.has("tail"), "pendulum and character share live spring simulation")
+	var fields: Array[Node] = dialog.find_children("*", "SpinBox", true, false)
+	var response: SpinBox = fields[2 + last * 2]
+	var response_point := response.get_line_edit().get_global_rect().get_center()
+	var press := InputEventMouseButton.new()
+	press.position = response_point
+	press.global_position = response_point
+	press.pressed = true
+	press.button_index = MOUSE_BUTTON_LEFT
+	dialog.push_input(press, true)
+	motion.position = response_point + Vector2(0, 120)
+	motion.global_position = motion.position
+	motion.relative = Vector2(0, 120)
+	dialog.push_input(motion, true)
+	expect(is_equal_approx(response.value, 60.0) and is_equal_approx(dialog.draft.spring.sections[last].motion_weight, 0.6),
+		"dragging a segment response updates the simulation before release")
+	press.position = motion.position
+	press.global_position = motion.position
+	press.pressed = false
+	dialog.push_input(press, true)
+	response.value = 0.0
+	dialog.simulate(1.0 / 120.0)
+	expect(is_equal_approx(dialog.offsets[last], dialog.offsets[last - 1]) and tail.spring == original,
+		"zero response removes the selected segment's extra bend on the preview draft")
+	await screenshot("physics_simulator")
+	dialog.canceled.emit()
+	await process_frame
+	expect(tail.spring == original, "cancel discards simulator changes")
+	app.mesh_editing.show_physics_simulation(tail)
+	await process_frame
+	for child in app.get_children():
+		if child is PhysicsSimulation: dialog = child
+	dialog.set_parameter(dialog.draft.spring.sections[last], "motion_limit", 8.0, 90.0)
+	change_count = app.history.undo_stack.size()
+	dialog.confirmed.emit()
+	await process_frame
+	expect(is_equal_approx(tail.spring.sections[last].motion_limit, 8.0) and app.history.undo_stack.size() == change_count + 1,
+		"applying the simulator stores all parameters as one history entry")
+	app.undo()
+	expect(Character.find_part(app.doc.model, "tail").spring == original, "undo restores the physics setup")
+	root.size = Vector2i(1280, 800)
+
+func check_tail_playback(part: Dictionary) -> void:
+	var id: String = part.id
+	var clip := Character.find_action(app.doc.model, app.action_id)
+	clip.loop = true
+	clip.interpolation = "step"
+	clip.tracks[id] = []
+	app.align_rotation_to_path(part)
+	app.stage.set_tool("rotate")
+	app.seek(0)
+	app.key_edit = false
+	await process_frame
+	await click(app.key_edit_button.get_global_rect().get_center())
+	expect(app.key_edit and app.key_edit_button.button_pressed, "timeline checkbox enables keyframe editing")
+	app.insert_key()
+	app.seek(6)
+	var handle: Dictionary = app.stage.rotation_layout()
+	expect(app.stage.start_rotation(handle.tip), "tail root rotation ring is editable")
+	for i in range(1, 25):
+		app.stage.update_rotation(handle.center + (handle.tip - handle.center).rotated(TAU * i / 24.0), false)
+	app.stage.finish_rotation()
+	expect(is_equal_approx(float(Character.pose(clip, id, 6).rotation), 360.0) and is_zero_approx(float(part.rotation)),
+		"one revolution of the root ring writes 360 degrees to the selected key")
+	expect(is_equal_approx(float(Character.pose(clip, id, 3).rotation), 180.0) and clip.interpolation == "step",
+		"continuous tail rotation interpolates on a stepped action without changing its setting")
+	expect(is_equal_approx(float(Character.pose(clip, id, 6.5).rotation), 360.0), "loop closure holds the authored revolution's final orientation")
+	app.edit("分段关键帧", app.mesh_editing.set_section_turn.bind(part, 3, 16.0))
+	var keyed := Character.pose(clip, id, 6)
+	expect(is_equal_approx(float(keyed.bend_turns["3"]), 16.0) and is_zero_approx(float(part.spring.sections[3].turn)),
+		"local bend writes to the current key and leaves the base section unchanged")
+	clip.interpolation = "linear"
+	expect(is_equal_approx(float(Character.pose(clip, id, 3).bend_turns["3"]), 8.0), "authored local bends interpolate with other keyframes")
+	clip.interpolation = "step"
+	part.spring.sections[2].motion_limit = 2.0
+	part.spring.sections[3].motion_weight = 0.0
+	var controlled := Glue.section_motion(part.spring.sections, PackedFloat32Array([0, 2, 12, 20]), 0.0, 4)
+	expect(is_equal_approx(controlled[2] - controlled[1], 2.0) and is_equal_approx(controlled[3], controlled[2]),
+		"individual sections cap or suppress their contribution to physical bending")
+	app.seek(0)
+	app.set_process(false)
+	await click(app.play_button.get_global_rect().get_center())
+	expect(app.playing and app.play_button.text == "暂停动作", "labeled play button starts the animation")
+	for _tick in 42: app._process(1.0 / 120.0)
+	var physical: PackedFloat32Array = app.stage.view.secondary.chain_angles.get(id, PackedFloat32Array())
+	expect(not physical.is_empty() and absf(physical[0]) > 1.0, "root rotation keys drive spring physics in the timeline preview")
+	var sweep: Rect2 = app.stage.bounds
+	var root_at: Vector2 = Character.transforms(app.doc.model, {}, 0)[id] * Character.rotation_pivot(part)
+	expect(sweep.has_point(root_at - Vector2(45, 0)) and sweep.has_point(root_at + Vector2(45, 0)),
+		"auto framing includes the width of the tail's full rotation")
+	app.set_playback_physics(false)
+	for _tick in 6: app._process(1.0 / 120.0)
+	expect(app.stage.view.secondary.chain_angles.is_empty() and app.stage.view.frame > 0.0,
+		"turning off physical preview still plays the authored root rotation")
+	app.toggle_play()
+	app.set_playback_physics(true)
+	await screenshot("tail_rotation_timeline")
+	app.mesh_editing.show_physics_sections(part)
+	app.stage.section_index = 3
+	app.rebuild_inspector()
+	await screenshot("tail_section_controls")
+	app.set_process(true)
+	app.key_edit = false
 
 func run() -> void:
 	output = ProjectSettings.globalize_path("res://tests/output/animation_%d" % Time.get_ticks_usec())
@@ -259,6 +557,10 @@ func run() -> void:
 		expect(app.desktop_pid == pid and app.desktop_start_button.disabled and not app.desktop_stop_button.disabled, "repeated launch retains one managed pet and correct controls")
 		app.stop_desktop()
 		expect(app.desktop_pid == -1 and not app.desktop_start_button.disabled and app.desktop_stop_button.disabled, "preview stop resets controls")
+	app.set_mode(0)
+	await check_mesh_animation()
+	await check_curved_sections()
+	await check_physics_simulator()
 	Exporter.write(output.path_join("report.json"), JSON.stringify({"passed": passed, "failures": failures, "godot_export": exported.path}, "\t"))
 	print("ANIMATION_RESULT: %d passed, %d failed. %s" % [passed, failures.size(), output])
 	app.queue_free()

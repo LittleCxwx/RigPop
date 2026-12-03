@@ -17,6 +17,7 @@ var mirrored := false
 var playing := false
 var clock := 0.0
 var show_effects := true
+var force_nearest := false
 var secondary := Secondary.new()
 var drawn_effects: Array[Dictionary] = []
 var live_effects: Array[Dictionary] = []
@@ -24,6 +25,7 @@ var bends := {}
 var mesh_points := {}
 var preview_part := ""
 var preview_offset := Vector2.ZERO
+var neutral_bend_part := ""
 var prop_pose := Callable()
 var prop_draw := Callable()
 var prop_bounds := Callable()
@@ -55,6 +57,14 @@ func _ready() -> void:
 
 func pixel_grid_enabled() -> bool:
 	return bool(model.get("modules", {}).get("rigpop.art", {}).get("pixel_grid", false))
+
+func invalidate_art(texture: Texture2D) -> void:
+	var id := texture.get_instance_id()
+	var prefix := "%s:" % id
+	for key in coverage_cache.keys():
+		if key.begins_with(prefix): coverage_cache.erase(key)
+	used_rect_cache.erase(id)
+	queue_redraw()
 
 func mesh_coverage(texture: Texture2D, mesh: Dictionary) -> Dictionary:
 	var key := "%s:%s" % [texture.get_instance_id(), ArtMesh.topology_key(mesh)]
@@ -107,8 +117,17 @@ func pose_transforms() -> Dictionary:
 		if texture == null: continue
 		var rect := physics_rect(part, texture)
 		var headings: PackedFloat32Array = secondary.chain_angles.get(part.id, PackedFloat32Array())
-		var bend := Glue.profile(rect, float(spring.get("axis_angle", 90.0)), maxf(0, float(spring.get("pin", 0))), swing,
-			headings, spring.get("sections", []))
+		var sections := Glue.posed_sections(spring.get("sections", []), sample.get("bend_turns", {}))
+		var bend := {}
+		if part.has("mesh") and spring.has("path"):
+			if part.id == neutral_bend_part:
+				sections = sections.duplicate(true)
+				for section in sections: section.turn = 0.0
+				headings = PackedFloat32Array()
+				swing = 0.0
+			bend = Glue.path_profile(spring.path, texture.get_size(), Character.vec(part.pivot), sections, headings, swing)
+		if bend.is_empty():
+			bend = Glue.profile(rect, float(spring.get("axis_angle", 90.0)), maxf(0, float(spring.get("pin", 0))), swing, headings, sections)
 		if not bend.is_empty(): bends[part.id] = bend
 	if absf(secondary.drag_angle) >= 0.02:
 		for part in model.get("parts", []):
@@ -121,26 +140,29 @@ func pose_transforms() -> Dictionary:
 	if not parts.any(func(part: Dictionary) -> bool: return part.has("mesh")): return transforms
 	var mesh_parts := {}
 	var dimensions := {}
+	var frame_offsets := {}
 	for part in parts:
 		if not transforms.has(part.id): continue
 		mesh_parts[part.id] = part
 		var pose := Character.layered_pose(clip, part.id, frame, overlay, overlay_frame, layers)
 		var texture: Texture2D = textures.get(str(pose.get("asset", part.asset)))
 		if texture != null: dimensions[part.id] = texture.get_size()
+		if pose.has("mesh_offsets"): frame_offsets[part.id] = pose.mesh_offsets
 	for part in mesh_parts.values():
 		if part.has("mesh") and dimensions.has(part.id):
-			solve_mesh(part, mesh_parts, dimensions, transforms)
+			solve_mesh(part, mesh_parts, dimensions, transforms, frame_offsets)
 	return transforms
 
-func solve_mesh(part: Dictionary, parts: Dictionary, dimensions: Dictionary, transforms: Dictionary) -> PackedVector2Array:
+func solve_mesh(part: Dictionary, parts: Dictionary, dimensions: Dictionary, transforms: Dictionary,
+		frame_offsets: Dictionary) -> PackedVector2Array:
 	if mesh_points.has(part.id): return mesh_points[part.id]
-	var points := ArtMesh.vertices(part, dimensions[part.id], bends.get(part.id, {}))
+	var points := ArtMesh.vertices(part, dimensions[part.id], bends.get(part.id, {}), frame_offsets.get(part.id, {}))
 	mesh_points[part.id] = points
 	var mesh: Dictionary = part.mesh
 	if mesh.pins.is_empty() or not dimensions.has(mesh.target): return points
 	var target: Dictionary = parts[mesh.target]
 	var target_points := PackedVector2Array()
-	if target.has("mesh"): target_points = solve_mesh(target, parts, dimensions, transforms)
+	if target.has("mesh"): target_points = solve_mesh(target, parts, dimensions, transforms, frame_offsets)
 	var relative: Transform2D = transforms[part.id].affine_inverse() * transforms[target.id]
 	for key in mesh.pins:
 		var index := int(key)
@@ -246,7 +268,7 @@ func draw_art(output: Node2D, texture: Texture2D, part: Dictionary) -> void:
 
 func _draw() -> void:
 	var smooth: bool = model.get("modules", {}).get("rigpop.art", {}).get("texture_filter", "nearest") == "linear"
-	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR if smooth else CanvasItem.TEXTURE_FILTER_NEAREST
+	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR if smooth and not force_nearest else CanvasItem.TEXTURE_FILTER_NEAREST
 	var transforms := pose_transforms()
 	var pixel := pixel_grid_enabled() and not transforms.is_empty()
 	if pixel:

@@ -4,6 +4,8 @@ signal preset_changed
 
 const Effects = preload("res://runtime/shared/pixel_effects.gd")
 const Preview = preload("res://editor/effect_preview.gd")
+const ScrubSpinBox = preload("res://editor/scrub_spin_box.gd")
+const ThemeKit = preload("res://editor/theme.gd")
 
 var cue: Dictionary
 var canvas := Preview.new()
@@ -45,6 +47,7 @@ func setup(model: Dictionary, textures: Dictionary, effect: Dictionary, clip: St
 	tint.custom_minimum_size.y = 28
 	tint.color = Color.from_string(str(cue.get("color", "")), Color(Effects.COLORS.get(cue.preset, "ffffff")))
 	field("颜色", tint)
+	ThemeKit.style_color_picker(tint.get_picker())
 	style.item_selected.connect(func(index: int) -> void:
 		cue.preset = style.get_item_metadata(index)
 		cue.name = Effects.NAMES[cue.preset]
@@ -101,7 +104,7 @@ func choices(title: String, entries: Dictionary, current: String) -> OptionButto
 	return picker
 
 func number(title: String, value: float, lower: float, upper: float, step: float) -> SpinBox:
-	var spin := SpinBox.new()
+	var spin := ScrubSpinBox.new()
 	spin.min_value = lower
 	spin.max_value = upper
 	spin.step = step

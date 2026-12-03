@@ -3,7 +3,7 @@ extends RefCounted
 const Character = preload("res://core/character.gd")
 const Store = preload("res://services/project_store.gd")
 const DesktopIcon = preload("res://exporters/desktop_icon.gd")
-const SOURCE_FILES := ["core/character.gd", "core/art_mesh.gd", "core/accessory_glue.gd", "core/input_router.gd", "core/action_player.gd", "services/project_store.gd", "runtime/shared/character_view.gd", "runtime/shared/pixel_effects.gd", "runtime/shared/secondary_motion.gd", "runtime/game/controller.gd", "runtime/game/character.tscn", "runtime/game/world.gd", "runtime/game/world.tscn"]
+const RUNTIME_MANIFEST := "res://exporters/runtime_sources.json"
 
 static func write(path: String, text: String) -> String:
 	if DirAccess.make_dir_recursive_absolute(path.get_base_dir()) != OK: return "无法创建导出目录"
@@ -15,6 +15,11 @@ static func write(path: String, text: String) -> String:
 static func export_package(doc: RefCounted, directory: String, target: String, icon: Image = null, companions: Array = []) -> Dictionary:
 	var errors := Character.validate(doc.model)
 	if not errors.is_empty(): return {"error": "\n".join(errors), "path": ""}
+	var runtime_sources := PackedStringArray()
+	if target == "Godot":
+		var manifest: Variant = JSON.parse_string(FileAccess.get_file_as_string(RUNTIME_MANIFEST))
+		if not manifest is Array or manifest.is_empty(): return {"error": "Godot 运行源码清单缺失或无效", "path": ""}
+		runtime_sources = PackedStringArray(manifest)
 	var members := [doc] + companions if target == "桌宠" else [doc]
 	var member_ids := {}
 	for member in members:
@@ -41,9 +46,9 @@ static func export_package(doc: RefCounted, directory: String, target: String, i
 		if not error.is_empty(): return {"error": error, "path": staging}
 		roster.append({"id": member.model.id, "name": member.model.name, "path": relative + "/character.rigpop.json"})
 	if target == "Godot":
-		for path in SOURCE_FILES:
-			# Plain-text templates are shipped alongside the compiled editor runtime.
-			var source_path: String = "res://exporters/templates/" + path + ".txt"
+		for path in runtime_sources:
+			# The shipped editor uses the plain-text copies bundled at build time.
+			var source_path := "res://" + path if OS.has_feature("editor") else "res://exporters/generated/" + path + ".txt"
 			var source := FileAccess.get_file_as_string(source_path)
 			if source.is_empty(): return {"error": "导出源模板缺失：" + path, "path": staging}
 			source = source.replace("res://core/", "res://addons/rigpop_runtime/core/").replace("res://services/", "res://addons/rigpop_runtime/services/").replace("res://runtime/", "res://addons/rigpop_runtime/runtime/")
@@ -78,7 +83,7 @@ static func export_package(doc: RefCounted, directory: String, target: String, i
 		"commands": ["move_left", "move_right", "move_up", "move_down"],
 		"coordinates": {"unit": "pixel", "origin": "feet", "positive_y": "down"},
 		"limitations": ["No combat ability handlers", "No PSD parser", "No Live2D model import"],
-		"required_modules": ["rigpop.shared.v1"], "runtime_sources": SOURCE_FILES if target == "Godot" else []}
+		"required_modules": ["rigpop.shared.v1"], "runtime_sources": Array(runtime_sources)}
 	if target == "桌宠": manifest.characters = roster
 	error = write(staging.path_join("manifest.json"), JSON.stringify(manifest, "\t"))
 	if not error.is_empty(): return {"error": error, "path": staging}

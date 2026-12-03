@@ -99,23 +99,48 @@ static func pose(clip: Dictionary, id: String, frame: float) -> Dictionary:
 			next = key
 		if int(key.frame) == 0: first = key
 	var interpolation := str(clip.get("interpolation", "step"))
-	if best < 0 or interpolation == "step" or is_equal_approx(frame, float(best)):
+	if best < 0 or is_equal_approx(frame, float(best)):
 		return result
 	var end_frame := float(next.get("frame", 0))
 	if next.is_empty() and clip.get("loop", false) and not first.is_empty():
 		next = first
 		end_frame = float(clip.frames)
 	if next.is_empty(): return result
+	var continuous: bool = end_frame < float(clip.frames) and (next.get("rotation_spin", false) == true
+		or clip.get("rotation_interpolation", "shortest") == "continuous")
+	if interpolation == "step" and not continuous: return result
 	var weight := clampf((frame - best) / (end_frame - best), 0.0, 1.0)
 	if interpolation == "smooth": weight = smoothstep(0.0, 1.0, weight)
+	if result.has("rotation") or next.has("rotation"):
+		var start := float(result.get("rotation", 0))
+		var end := float(next.get("rotation", 0))
+		if continuous:
+			result.rotation = lerpf(start, end, weight)
+			if next.get("rotation_spin", false): result.rotation_spin = true
+		else:
+			result.rotation = rad_to_deg(lerp_angle(deg_to_rad(start), deg_to_rad(end), weight))
+	if interpolation == "step": return result
 	if result.has("position") or next.has("position"):
 		var start := vec(result.get("position", [0, 0]))
 		var end := vec(next.get("position", [0, 0]))
 		var point := start.lerp(end, weight)
 		result.position = [point.x, point.y]
-	if result.has("rotation") or next.has("rotation"):
-		result.rotation = rad_to_deg(lerp_angle(deg_to_rad(float(result.get("rotation", 0))),
-			deg_to_rad(float(next.get("rotation", 0))), weight))
+	if result.has("bend_turns") or next.has("bend_turns"):
+		var start: Dictionary = result.get("bend_turns", {})
+		var end: Dictionary = next.get("bend_turns", {})
+		var turns := {}
+		for segment in start.merged(end):
+			var angle := lerpf(float(start.get(segment, 0.0)), float(end.get(segment, 0.0)), weight)
+			if not is_zero_approx(angle): turns[segment] = angle
+		result.bend_turns = turns
+	if result.has("mesh_offsets") or next.has("mesh_offsets"):
+		var start: Dictionary = result.get("mesh_offsets", {})
+		var end: Dictionary = next.get("mesh_offsets", {})
+		var offsets := {}
+		for vertex in start.merged(end):
+			var offset := vec(start.get(vertex, [0, 0])).lerp(vec(end.get(vertex, [0, 0])), weight)
+			if not offset.is_zero_approx(): offsets[vertex] = [offset.x, offset.y]
+		result.mesh_offsets = offsets
 	return result
 
 static func set_key(clip: Dictionary, id: String, frame: int, value: Dictionary) -> void:
@@ -301,14 +326,17 @@ static func validate(model: Dictionary) -> PackedStringArray:
 		if not spring is Dictionary or not spring.get("enabled", false) is bool or not spring.get("bend", false) is bool:
 			errors.append("摆动设置无效")
 		else:
-			for key in ["limit", "stiffness", "damping", "weight", "axis_angle", "pin"]:
+			for key in ["limit", "stiffness", "damping", "weight", "axis_angle", "pin", "angular_weight"]:
 				if spring.has(key) and not numeric(spring[key]): errors.append("摆动参数无效")
+			if numeric(spring.get("angular_weight", 1.0)) and (spring.get("angular_weight", 1.0) < 0.0 or spring.get("angular_weight", 1.0) > 1.0):
+				errors.append("旋转响应超出范围")
 			var segments = spring.get("segments", 1)
 			if not numeric(segments) or segments < 1 or segments > 8 or floorf(segments) != segments: errors.append("柔性链节数无效")
 			var lag = spring.get("lag", 0.55)
 			if not numeric(lag) or lag < 0.0 or lag > 1.0: errors.append("柔性链末端延迟无效")
 			if spring.has("sections"):
 				if not valid_sections(spring.sections, segments): errors.append("物理分段无效")
+			if spring.has("path") and not valid_physics_path(spring.path): errors.append("物理轨迹无效")
 		ids[p.id] = p
 		for field in ["position", "pivot"]:
 			if not valid_vector(p[field]):
@@ -349,6 +377,7 @@ static func validate(model: Dictionary) -> PackedStringArray:
 		if clip.has("priority") and (not numeric(clip.priority) or float(clip.priority) < -100 or float(clip.priority) > 100): errors.append("动作优先级无效")
 		if clip.get("conflict", "replace") not in ["replace", "reject"]: errors.append("动作冲突规则无效")
 		if clip.get("interpolation", "step") not in ["step", "linear", "smooth"]: errors.append("关键帧插值方式无效")
+		if clip.get("rotation_interpolation", "shortest") not in ["shortest", "continuous"]: errors.append("旋转插值方式无效")
 		if not clip.get("lock_movement", false) is bool: errors.append("动作移动锁定无效")
 		if not clip.get("merge_pose", false) is bool: errors.append("动作叠加属性无效")
 		var effects = clip.get("effects", [])
@@ -403,8 +432,19 @@ static func validate(model: Dictionary) -> PackedStringArray:
 				frames[int(key.frame)] = true
 				if key.has("position") and not valid_vector(key.position): errors.append("关键帧位置无效")
 				if key.has("rotation") and not numeric(key.rotation): errors.append("关键帧旋转无效")
+				if key.has("rotation_spin") and not key.rotation_spin is bool: errors.append("关键帧连续旋转设置无效")
 				if key.has("visible") and not key.visible is bool: errors.append("关键帧可见性无效")
 				if key.has("asset") and not safe_path(str(key.asset)): errors.append("关键帧图片路径越界")
+				if key.has("bend_turns"):
+					var part_data: Dictionary = ids.get(id, {})
+					var spring: Variant = part_data.get("spring", {})
+					var sections: Variant = spring.get("sections", []) if spring is Dictionary else []
+					if not sections is Array or not valid_bend_turns(key.bend_turns, sections.size()): errors.append("关键帧弯曲无效：%s" % id)
+				if key.has("mesh_offsets"):
+					var part_data: Dictionary = ids.get(id, {})
+					var mesh: Variant = part_data.get("mesh")
+					if not ArtMesh.valid(mesh) or not ArtMesh.valid_points(key.mesh_offsets, ArtMesh.grid(mesh).uv.size(), -2.0, 2.0):
+						errors.append("关键帧网格偏移无效：%s" % id)
 	for b in model.bindings:
 		if not b is Dictionary or not b.has_all(["key", "gesture", "command"]):
 			errors.append("控制绑定字段不完整")
@@ -422,10 +462,32 @@ static func valid_sections(value: Variant, count: Variant) -> bool:
 	var previous := 0.0
 	for section in value:
 		if not section is Dictionary or not numeric(section.get("end")) or not numeric(section.get("turn")): return false
+		if not numeric(section.get("motion_weight", 1.0)) or section.get("motion_weight", 1.0) < 0.0 or section.get("motion_weight", 1.0) > 1.0: return false
+		if not numeric(section.get("motion_limit", 90.0)) or section.get("motion_limit", 90.0) < 0.0 or section.get("motion_limit", 90.0) > 90.0: return false
 		var boundary := float(section.end)
 		if boundary - previous < Glue.MIN_SECTION - 0.000001 or boundary > 1.0 or absf(section.turn) > 58.0: return false
 		previous = boundary
 	return is_equal_approx(previous, 1.0)
+
+static func valid_bend_turns(turns: Variant, count: int) -> bool:
+	if not turns is Dictionary or turns.size() > count: return false
+	for index in turns:
+		if not index is String or not index.is_valid_int() or str(int(index)) != index or int(index) < 0 or int(index) >= count: return false
+		if not numeric(turns[index]) or absf(turns[index]) > 116.0: return false
+	return true
+
+static func valid_physics_path(value: Variant) -> bool:
+	if not value is Array or value.size() < 2 or value.size() > Glue.MAX_PATH_POINTS: return false
+	var points := PackedVector2Array()
+	for pair in value:
+		if not valid_vector(pair): return false
+		var point := vec(pair)
+		if point != point.clamp(Vector2.ZERO, Vector2.ONE): return false
+		if not points.is_empty() and points[-1].distance_squared_to(point) < 0.000001: return false
+		for i in range(1, points.size() - 1):
+			if Geometry2D.segment_intersects_segment(points[i - 1], points[i], points[-1], point) != null: return false
+		points.append(point)
+	return true
 
 static func valid_vector(value: Variant) -> bool:
 	if not value is Array or value.size() != 2: return false

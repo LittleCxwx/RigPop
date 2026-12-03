@@ -8,7 +8,9 @@ var chain_angles := {}
 var chain_rates := {}
 var previous := Vector2.ZERO
 var last_anchors := {}
+var last_rotations := {}
 var filtered_velocities := {}
+var filtered_angular := {}
 var remainder := 0.0
 var initialized := false
 var drag_angle := 0.0
@@ -21,7 +23,9 @@ func reset() -> void:
 	chain_rates.clear()
 	initialized = false
 	last_anchors.clear()
+	last_rotations.clear()
 	filtered_velocities.clear()
+	filtered_angular.clear()
 	remainder = 0.0
 	drag_angle = 0.0
 	drag_rate = 0.0
@@ -41,6 +45,8 @@ func advance(model: Dictionary, delta: float, point: Vector2, drag_speed_x: floa
 		if not spring is Dictionary or not spring.get("enabled", false) or part.get("physics_pinned", false):
 			chain_angles.erase(part.id)
 			chain_rates.erase(part.id)
+			last_rotations.erase(part.id)
+			filtered_angular.erase(part.id)
 			continue
 		var pose: Transform2D = anchors.get(part.id, Transform2D.IDENTITY)
 		var last: Vector2 = last_anchors.get(part.id, pose.origin)
@@ -51,11 +57,21 @@ func advance(model: Dictionary, delta: float, point: Vector2, drag_speed_x: floa
 		filtered_velocities[part.id] = filtered
 		var acceleration := ((filtered - prior) / delta).limit_length(2400.0)
 		var axis := Vector2.RIGHT.rotated(deg_to_rad(float(spring.axis_angle))) if spring.has("axis_angle") else Character.vec(part.position).normalized()
+		if part.has("mesh") and spring.has("path") and spring.get("sections", []).size() > 1:
+			var path: Array = spring.path
+			axis = Character.vec(path[-1]) - Character.vec(path[0])
 		if axis.is_zero_approx(): axis = Vector2.DOWN
 		axis = axis.rotated(pose.get_rotation())
 		var vertical := -1.0 if axis.x >= -0.001 else 1.0
 		var response := Vector2(axis.y, vertical * maxf(0.52, absf(axis.x)))
-		targets[part.id] = response.dot(filtered * 0.30 + acceleration * 0.018)
+		var rotation := pose.get_rotation()
+		var previous_rotation := float(last_rotations.get(part.id, rotation))
+		last_rotations[part.id] = rotation
+		var speed := clampf(rad_to_deg(wrapf(rotation - previous_rotation, -PI, PI)) / delta, -1440.0, 1440.0)
+		var angular := lerpf(float(filtered_angular.get(part.id, 0.0)), speed, 1.0 - exp(-24.0 * delta))
+		filtered_angular[part.id] = angular
+		var weight := float(spring.get("angular_weight", 1.0 if spring.get("bend", false) else 0.0))
+		targets[part.id] = response.dot(filtered * 0.30 + acceleration * 0.018) - angular * 0.08 * weight
 	remainder += minf(delta, 0.10)
 	while remainder >= STEP:
 		remainder -= STEP
