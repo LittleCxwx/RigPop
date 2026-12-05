@@ -20,7 +20,7 @@ func setup(character: Dictionary, art: Dictionary, action: String, cursor: int, 
 	layer_points.clear()
 	triangles = PackedInt32Array()
 	if image != null and transforms.has(part.id):
-		var pivot := Character.vec(part.pivot)
+		var pivot := image_pivot(part)
 		layer_transform = transforms[part.id]
 		layer_transform.origin -= layer_transform.basis_xform(pivot)
 		if mesh_points.has(part.id):

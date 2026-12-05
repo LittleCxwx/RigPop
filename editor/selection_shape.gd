@@ -10,12 +10,16 @@ func start(point: Vector2, freehand: bool) -> void:
 	points = PackedVector2Array([point, point])
 
 func extend(point: Vector2, spacing: float = 2.0) -> void:
+	points[-1] = point
 	if lasso and points.size() < 4096 and points[-2].distance_to(point) >= spacing:
 		points.append(point)
-	points[-1] = point
 
 func polygon() -> PackedVector2Array:
-	if lasso: return points
+	if lasso:
+		var path := points.duplicate()
+		while path.size() > 1 and (path[-1].is_equal_approx(path[-2]) or path[-1].is_equal_approx(path[0])):
+			path.resize(path.size() - 1)
+		return path
 	var a := points[0]
 	var b := points[-1]
 	return PackedVector2Array([a, Vector2(b.x, a.y), b, Vector2(a.x, b.y)])

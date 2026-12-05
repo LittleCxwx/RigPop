@@ -66,6 +66,7 @@ func finish_drag() -> void:
 	get_line_edit().mouse_default_cursor_shape = CURSOR_IBEAM
 	if not live_scrub and not is_equal_approx(start_value, value):
 		value_changed.emit(value)
+	get_line_edit().release_focus()
 
 func _notification(what: int) -> void:
 	if (what == NOTIFICATION_WM_WINDOW_FOCUS_OUT or what == NOTIFICATION_VISIBILITY_CHANGED and not is_visible_in_tree()) and pressed:

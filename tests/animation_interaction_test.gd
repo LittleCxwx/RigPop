@@ -245,7 +245,9 @@ func check_physics_simulator() -> void:
 	expect(root.get_visible_rect().encloses(Rect2(Vector2(dialog.position), Vector2(dialog.size))),
 		"physics panel fits the minimum editor window")
 	dialog.set_process(false)
+	dialog.reset_simulation()
 	for _tick in 60: dialog.simulate(1.0 / 120.0)
+	dialog.view.pose_transforms()
 	var last: int = dialog.draft.spring.sections.size() - 1
 	expect(absf(dialog.offsets[0]) > 0.5 and dialog.view.bends.has("tail"), "pendulum and character share live spring simulation")
 	var fields: Array[Node] = dialog.find_children("*", "SpinBox", true, false)

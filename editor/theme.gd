@@ -33,6 +33,7 @@ const CANVAS := Color("1e1c22")
 const CANVAS_CHECK := Color("232129")
 const CANVAS_LINE := Color("2f2b36")
 const CANVAS_ANCHOR := Color("8c85a0")
+const PAINT_BACKGROUND := Color("777777")
 const PHYSICS_SECTION_COLORS := [Color("6ae0f1"), Color("ffbf73"), Color("e898ff"), Color("8ee1ab")]
 
 const DESKTOP_BACKGROUND := Color("f3f3f3")

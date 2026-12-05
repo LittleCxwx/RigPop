@@ -2,6 +2,7 @@ extends RefCounted
 
 const Glue = preload("res://core/accessory_glue.gd")
 const ArtMesh = preload("res://core/art_mesh.gd")
+const LayerStyle = preload("res://core/layer_style.gd")
 
 const FORMAT_VERSION := 1
 const API_VERSION := 1
@@ -74,6 +75,9 @@ static func vec(a: Array) -> Vector2:
 
 static func rotation_pivot(part_data: Dictionary) -> Vector2:
 	return vec(part_data.get("rotation_pivot", [0, 0]))
+
+static func image_pivot(part_data: Dictionary, pose_data: Dictionary) -> Vector2:
+	return vec(pose_data.get("image_pivot", part_data.pivot))
 
 static func rotation_anchor(part_data: Dictionary) -> Vector2:
 	return vec(part_data.rotation_anchor) if part_data.has("rotation_anchor") else rotation_pivot(part_data)
@@ -312,6 +316,8 @@ static func validate(model: Dictionary) -> PackedStringArray:
 			errors.append("部件 ID 重复：%s" % p.id)
 		if not p.id is String or not safe_id(str(p.id)) or not p.name is String or not p.parent is String or not p.visible is bool or not numeric(p.rotation) or not numeric(p.z): errors.append("部件字段类型无效")
 		if p.has("kind") and p.kind not in ["part", "joint"]: errors.append("部件类型无效")
+		if p.has("appearance") and (p.get("kind", "part") == "joint" or not LayerStyle.valid(p.appearance)):
+			errors.append("图层样式无效：%s" % p.id)
 		if p.has("role") and (not p.role is String or p.role.length() > 64):
 			errors.append("部件骨骼角色无效：%s" % p.id)
 		if p.has("role") and p.role is String and not p.role.is_empty() and not safe_id(str(p.role)):
@@ -435,6 +441,7 @@ static func validate(model: Dictionary) -> PackedStringArray:
 				if key.has("rotation_spin") and not key.rotation_spin is bool: errors.append("关键帧连续旋转设置无效")
 				if key.has("visible") and not key.visible is bool: errors.append("关键帧可见性无效")
 				if key.has("asset") and not safe_path(str(key.asset)): errors.append("关键帧图片路径越界")
+				if key.has("image_pivot") and not valid_vector(key.image_pivot): errors.append("关键帧图片锚点无效")
 				if key.has("bend_turns"):
 					var part_data: Dictionary = ids.get(id, {})
 					var spring: Variant = part_data.get("spring", {})

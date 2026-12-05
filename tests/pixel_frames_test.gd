@@ -5,6 +5,8 @@ const ArtMesh = preload("res://core/art_mesh.gd")
 const Store = preload("res://services/project_store.gd")
 const ThemeKit = preload("res://editor/theme.gd")
 const Exporter = preload("res://exporters/package_exporter.gd")
+const PaletteLibrary = preload("res://services/palette_library.gd")
+const NewCharacterDialog = preload("res://editor/new_character_dialog.gd")
 
 var app: Control
 var passed := 0
@@ -36,9 +38,387 @@ func click_at(position: Vector2) -> void:
 	await process_frame
 	await process_frame
 
+func pointer_at(position: Vector2, button: int, pressed: bool, alt: bool = false) -> void:
+	var event := InputEventMouseButton.new()
+	event.button_index = button
+	event.position = position
+	event.global_position = position
+	event.pressed = pressed
+	event.alt_pressed = alt
+	root.push_input(event)
+
+func key_press(key: Key, ctrl: bool = false) -> void:
+	var event := InputEventKey.new()
+	event.keycode = key
+	event.pressed = true
+	event.ctrl_pressed = ctrl
+	root.push_input(event)
+
+func palette_picker() -> OptionButton:
+	for option: OptionButton in app.inspector.find_children("*", "OptionButton", true, false):
+		if option.get_item_text(0) == "当前工程色板": return option
+	return null
+
+func check_paint_inputs() -> void:
+	app.new_character("empty")
+	app.add_part()
+	app.set_mode(1)
+	app.pixel.set_tool("pencil")
+	app.pixel_frame_edit = false
+	await process_frame
+	await process_frame
+	var part := Character.find_part(app.doc.model, app.selected)
+	var asset: String = part.asset
+	var brush: SpinBox = app.inspector_panel.brush_size_field
+	var field := brush.get_line_edit()
+	field.grab_focus()
+	field.text = "3"
+	await stroke(Vector2i(8, 8), Color.RED)
+	expect(app.pixel.brush_size == 3 and not field.has_focus(), "canvas commits unsubmitted size and releases the numeric field")
+	expect(app.doc.images[asset].get_pixel(7, 7) == Color.RED, "the first stroke uses the new size")
+	key_press(KEY_Z, true)
+	expect(app.doc.images[asset].get_pixel(7, 7) != Color.RED, "Ctrl+Z immediately undoes the stroke")
+
+	await process_frame
+	brush = app.inspector_panel.brush_size_field
+	field = brush.get_line_edit()
+	var point := field.get_global_rect().get_center()
+	pointer_at(point, MOUSE_BUTTON_LEFT, true)
+	var drag := InputEventMouseMotion.new()
+	drag.position = point - Vector2(0, 12)
+	drag.global_position = drag.position
+	drag.relative = Vector2(0, -12)
+	drag.button_mask = MOUSE_BUTTON_MASK_LEFT
+	root.push_input(drag)
+	pointer_at(drag.position, MOUSE_BUTTON_LEFT, false)
+	await stroke(Vector2i(8, 8), Color.RED)
+	expect(app.pixel.brush_size > 3 and not field.has_focus(), "vertical scrub confirms on release")
+	key_press(KEY_Z, true)
+	expect(app.doc.images[asset].get_pixel(8, 8) != Color.RED, "Ctrl+Z works after scrubbing size")
+
+	app.pixel.brush_size = 1
+	app.pixel.brush_tip = "pixel"
+	app.pixel.secondary_color = Color.BLUE
+	var start: Vector2 = app.pixel.global_position + app.pixel.layer_to_screen(Vector2(5.5, 5.5))
+	pointer_at(start, MOUSE_BUTTON_RIGHT, true)
+	pointer_at(start, MOUSE_BUTTON_RIGHT, false)
+	expect(app.doc.images[asset].get_pixel(5, 5) == Color.BLUE, "right click paints secondary color")
+	await stroke(Vector2i(7, 5), Color.RED)
+	var end: Vector2 = app.pixel.global_position + app.pixel.layer_to_screen(Vector2(7.5, 5.5))
+	pointer_at(start, MOUSE_BUTTON_RIGHT, true, true)
+	expect(app.pixel.secondary_color == Color.BLUE, "Alt-right press samples secondary color")
+	drag.position = end
+	drag.global_position = end
+	drag.relative = end - start
+	drag.button_mask = MOUSE_BUTTON_MASK_RIGHT
+	drag.alt_pressed = true
+	root.push_input(drag)
+	pointer_at(end, MOUSE_BUTTON_RIGHT, false, true)
+	expect(app.pixel.secondary_color == Color.RED and app.doc.images[asset].get_pixel(5, 5) == Color.BLUE, "Alt-right drag tracks color without painting")
+	pointer_at(start, MOUSE_BUTTON_LEFT, true, true)
+	pointer_at(start, MOUSE_BUTTON_LEFT, false, true)
+	expect(app.pixel.color == Color.BLUE and app.pixel.secondary_color == Color.RED, "Alt-left independently samples the primary color")
+	app.pixel.onion = true
+	app.pixel.onion_next = true
+	app.seek(1)
+	expect(app.pixel.ghosts[0].visible and app.pixel.ghosts[1].visible, "paint board shows both adjacent frames")
+	app.seek(0)
+	expect(not app.pixel.ghosts[0].visible and app.pixel.ghosts[1].visible, "onion skin omits nonexistent previous frame")
+	app.pixel.onion = false
+	app.pixel.update_onion(false)
+
 func stroke(point: Vector2i, color: Color) -> void:
 	app.pixel.color = color
 	await click_at(app.pixel.global_position + app.pixel.layer_to_screen(Vector2(point) + Vector2(0.5, 0.5)))
+
+func draw_corner() -> void:
+	var point: Vector2 = app.pixel.global_position + app.pixel.layer_to_screen(Vector2(2.5, 2.5))
+	var click := InputEventMouseButton.new()
+	click.button_index = MOUSE_BUTTON_LEFT
+	click.position = point
+	click.global_position = point
+	click.pressed = true
+	root.push_input(click)
+	for cell in [Vector2(3.5, 2.5), Vector2(3.5, 3.5)]:
+		var move := InputEventMouseMotion.new()
+		move.position = app.pixel.global_position + app.pixel.layer_to_screen(cell)
+		move.global_position = move.position
+		move.relative = move.position - point
+		move.button_mask = MOUSE_BUTTON_MASK_LEFT
+		point = move.position
+		root.push_input(move)
+	click.position = point
+	click.global_position = point
+	click.pressed = false
+	root.push_input(click)
+	await process_frame
+
+func drag_path(points: PackedVector2Array) -> void:
+	var previous := points[0]
+	pointer_at(previous, MOUSE_BUTTON_LEFT, true)
+	for i in range(1, points.size()):
+		var motion := InputEventMouseMotion.new()
+		motion.position = points[i]
+		motion.global_position = points[i]
+		motion.relative = points[i] - previous
+		motion.button_mask = MOUSE_BUTTON_MASK_LEFT
+		root.push_input(motion)
+		previous = points[i]
+	pointer_at(previous, MOUSE_BUTTON_LEFT, false)
+	await process_frame
+	await process_frame
+
+func check_smudge() -> void:
+	app.new_character("empty")
+	app.add_part()
+	var layer := Character.find_part(app.doc.model, app.selected)
+	var image: Image = app.doc.images[layer.asset]
+	image.fill(Color.BLUE)
+	image.fill_rect(Rect2i(0, 0, 8, 16), Color.RED)
+	var original := image.get_data()
+	app.doc.refresh_textures()
+	app.set_mode(1)
+	app.pixel_frame_edit = true
+	app.seek(1)
+	await process_frame
+	await process_frame
+	var pixel: Control = app.pixel
+	var smudge_button: Button
+	for button: Button in app.pixel_tools.get_children():
+		if button.tooltip_text == "涂抹（U）": smudge_button = button
+	expect(smudge_button != null and smudge_button.visible, "smudge tool is in the painting toolbar")
+	if smudge_button == null: return
+	await click_at(smudge_button.get_global_rect().get_center())
+	expect(pixel.tool == "smudge", "toolbar activates smudge")
+	var mask: Image = pixel.empty_selection()
+	mask.fill_rect(Rect2i(4, 7, 10, 3), Color.WHITE)
+	pixel.set_selection(mask)
+	var start: Vector2 = pixel.global_position + pixel.layer_to_screen(Vector2(5.5, 8.5))
+	var end: Vector2 = pixel.global_position + pixel.layer_to_screen(Vector2(12.5, 8.5))
+	var history_count: int = app.history.undo_stack.size()
+	await click_at(start)
+	expect(image_at("idle", 1).get_data() == original and app.history.undo_stack.size() == history_count,
+		"placing the smudge brush does not change pixels")
+	await drag_path(PackedVector2Array([start, end]))
+	var mixed := image_at("idle", 1).get_pixel(9, 8)
+	expect(mixed.r > 0 and mixed.b > 0 and is_equal_approx(mixed.a, 1.0), "dragging smudge transports color and creates a gradient")
+	expect(image_at("idle", 1).get_pixel(9, 6) == Color.BLUE and image_at("idle", 0).get_data() == original
+		and image_at("idle", 2).get_data() == original, "smudge respects the selection and current frame")
+	expect(app.history.undo_stack.size() == history_count + 1, "smudging is one undoable stroke")
+	app.undo()
+	expect(image_at("idle", 1).get_data() == original, "undo restores the original colors")
+	pixel.set_tool("pencil")
+
+func check_drawing_layers() -> void:
+	app.new_character("empty")
+	app.add_part()
+	var root_id: String = app.selected
+	app.add_part()
+	var layer_id: String = app.selected
+	app.bind_layer(layer_id, root_id)
+	app.set_mode(1)
+	app.pixel_frame_edit = false
+	app.key_edit = false
+	await process_frame
+	await process_frame
+	var pixel: Control = app.pixel
+	expect(app.tree.hierarchy and app.tree.get_selected().get_parent().get_metadata(0) == root_id,
+		"layer tree displays parent nesting by default")
+	expect(not app.add_joint_button.visible, "paint mode hides the rig joint tool")
+
+	pixel.set_tool("marquee")
+	var a: Vector2 = pixel.global_position + pixel.layer_to_screen(Vector2(8, 7))
+	var b: Vector2 = pixel.global_position + pixel.layer_to_screen(Vector2(13, 12))
+	await drag_path(PackedVector2Array([a, b]))
+	var actual: Image = pixel.selection_mask
+	expect(actual != null and actual.get_used_rect() == Rect2i(8, 7, 5, 5), "dragged marquee selects the correct offset rectangle")
+	var outline: PackedVector2Array = pixel.selection_edges[0] if not pixel.selection_edges.is_empty() else PackedVector2Array()
+	expect(not outline.is_empty() and outline[0].x >= 8 and outline[0].y >= 7, "selection outline draws at the mask offset")
+
+	pixel.set_tool("lasso")
+	var points := PackedVector2Array()
+	for cell in [Vector2(3, 4), Vector2(12, 4), Vector2(3, 13), Vector2(3, 4)]:
+		points.append(pixel.global_position + pixel.layer_to_screen(cell))
+	await drag_path(points)
+	actual = pixel.selection_mask
+	expect(actual != null and actual.get_used_rect().size.x > 1 and actual.get_pixel(5, 6).a > 0
+		and actual.get_pixel(11, 12).a == 0, "freehand lasso keeps the drawn path and selects multiple pixels")
+	pixel.clear_selection()
+
+	pixel.set_tool("move")
+	var before := Character.find_part(app.doc.model, layer_id)
+	var original_position := Character.vec(before.position)
+	var asset: String = before.asset
+	var original: PackedByteArray = app.doc.images[asset].get_data()
+	var start: Vector2 = pixel.global_position + pixel.layer_to_screen(Vector2(8.5, 8.5))
+	var camera: Vector2 = pixel.board_origin()
+	await drag_path(PackedVector2Array([start, start + Vector2(20, 4) * pixel.zoom]))
+	expect(before.position == [20.0, 4.0] and app.doc.images[asset].get_data() == original
+		and pixel.board.paint_bounds.size.x > 30 and pixel.board_origin() == camera, "move tool places the layer beyond its original 16-pixel canvas")
+	app.undo()
+	expect(Character.vec(Character.find_part(app.doc.model, layer_id).position).is_equal_approx(original_position),
+		"moving the whole layer is one undo step")
+
+	var layer_row: TreeItem = app.tree.get_selected()
+	var row: Rect2 = app.tree.get_item_area_rect(layer_row)
+	var mouse := InputEventMouseButton.new()
+	mouse.button_index = MOUSE_BUTTON_LEFT
+	mouse.double_click = true
+	mouse.pressed = true
+	mouse.position = app.tree.global_position + Vector2(84, row.get_center().y)
+	mouse.global_position = mouse.position
+	root.push_input(mouse)
+	await process_frame
+	await process_frame
+	var rename: ConfirmationDialog
+	for child in app.get_children():
+		if child is ConfirmationDialog and child.title == "重命名图层": rename = child
+	expect(rename != null and rename.visible, "double-clicking the layer row opens Rename")
+	if rename != null:
+		var field: LineEdit = rename.find_children("*", "LineEdit", true, false)[0]
+		field.text = "道具"
+		rename.get_ok_button().pressed.emit()
+		await process_frame
+	expect(Character.find_part(app.doc.model, layer_id).name == "道具", "left panel renames the layer")
+
+	var lower := Character.find_part(app.doc.model, root_id)
+	app.doc.images[lower.asset].fill(Color("8040c0"))
+	app.doc.images[asset].fill(Color("80c080"))
+	app.doc.refresh_textures()
+	app.update_canvas()
+	layer_row = app.tree.get_selected()
+	row = app.tree.get_item_area_rect(layer_row)
+	var at: Vector2 = app.tree.global_position + Vector2(84, row.get_center().y)
+	pointer_at(at, MOUSE_BUTTON_RIGHT, true)
+	pointer_at(at, MOUSE_BUTTON_RIGHT, false)
+	await process_frame
+	var layer_menu: PopupMenu
+	for child in app.get_children():
+		if child is PopupMenu and child.visible: layer_menu = child
+	expect(layer_menu != null, "right-clicking the layer opens its action menu")
+	if layer_menu == null: return
+	layer_menu.id_pressed.emit(1)
+	layer_menu.hide()
+	await process_frame
+	await process_frame
+	var layer_style: ConfirmationDialog
+	for child in app.get_children():
+		if child is ConfirmationDialog and child.title.begins_with("图层样式"): layer_style = child
+	expect(layer_style != null and layer_style.get_ok_button().text == "关闭", "layer menu opens the live style panel")
+	if layer_style == null: return
+	var blend: OptionButton = layer_style.find_children("*", "OptionButton", true, false)[0]
+	blend.select(2)
+	blend.item_selected.emit(2)
+	var part := Character.find_part(app.doc.model, layer_id)
+	expect(layer_style.visible and part.get("appearance", {}).get("blend") == "multiply"
+		and pixel.board.model.parts.has(part), "selecting Multiply applies before closing")
+	if DisplayServer.get_name() != "headless":
+		await process_frame
+		await RenderingServer.frame_post_draw
+		var shot := root.get_texture().get_image()
+		var at_pixel: Vector2 = pixel.global_position + pixel.layer_to_screen(Vector2(8.5, 8.5))
+		expect(shot.get_pixelv(Vector2i(at_pixel)).is_equal_approx(Color("403060")),
+			"Multiply changes the pixels behind the open style panel")
+	layer_style.hide()
+	await process_frame
+	app.undo()
+	expect(not Character.find_part(app.doc.model, layer_id).has("appearance"), "a session of live style edits is undone together")
+	app.add_part()
+	var third_id: String = app.selected
+	app.bind_layer(third_id, layer_id)
+	app.add_part()
+	var fourth_id: String = app.selected
+	expect(Character.find_part(app.doc.model, fourth_id).parent == layer_id
+		and app.tree.get_selected().get_parent().get_metadata(0) == layer_id,
+		"adding below the third level creates a sibling")
+	var hierarchy = preload("res://editor/layer_hierarchy.gd")
+	expect(not hierarchy.can_attach(hierarchy.paths(app.doc.model), fourth_id, third_id), "new bindings enforce the three-level limit")
+	var original_pose: Transform2D = Character.transforms(app.doc.model, {}, 0)[fourth_id]
+	app.tree.layer_parent_dropped.emit(fourth_id, root_id)
+	expect(Character.find_part(app.doc.model, fourth_id).parent == root_id
+		and (Character.transforms(app.doc.model, {}, 0)[fourth_id] as Transform2D).is_equal_approx(original_pose),
+		"binding to another layer preserves the on-canvas pose")
+
+func check_palette_and_corner(output: String) -> void:
+	app.new_character("empty")
+	app.add_part()
+	var part := Character.find_part(app.doc.model, app.selected)
+	var base: Image = app.doc.images[part.asset]
+	var previous := Color("ec8563")
+	var ink := Color("79d79a")
+	base.set_pixel(3, 2, previous)
+	app.doc.refresh_textures()
+	app.set_mode(1)
+	app.seek(1)
+	await process_frame
+	await process_frame
+	var perfect: CheckBox
+	for button in app.inspector.find_children("*", "CheckBox", true, false):
+		if button.text.begins_with("像素完美"): perfect = button
+	expect(perfect != null and not perfect.button_pressed, "pixel-perfect pencil has a visible opt-in toggle")
+	if perfect == null: return
+	app.pixel.color = ink
+	await draw_corner()
+	expect(image_at("idle", 1).get_pixel(3, 2) == ink, "regular pencil keeps the corner")
+	app.undo()
+	await process_frame
+	for button in app.inspector.find_children("*", "CheckBox", true, false):
+		if button.text.begins_with("像素完美"): perfect = button
+	await click_at(perfect.get_global_rect().get_center())
+	var undo_count: int = app.history.undo_stack.size()
+	await draw_corner()
+	var cleaned := image_at("idle", 1)
+	expect(app.pixel.pixel_perfect and cleaned.get_pixel(2, 2) == ink and cleaned.get_pixel(3, 3) == ink
+		and cleaned.get_pixel(3, 2) == previous, "pixel-perfect keeps diagonal endpoints and restores the corner's previous color")
+	expect(image_at("idle", 0).get_pixel(3, 2) == previous and image_at("idle", 0).get_pixel(2, 2).a == 0.0
+		and app.history.undo_stack.size() == undo_count + 1, "automatic corner cleanup stays within one frame and one undo step")
+	app.undo()
+	expect(image_at("idle", 1).get_pixel(2, 2).a == 0.0, "undo restores the entire cleaned stroke")
+	app.pixel.pixel_perfect = false
+
+	var saved_root: String = app.data_root
+	app.data_root = output.path_join("palette-library")
+	DirAccess.make_dir_recursive_absolute(app.data_root)
+	app.rebuild_inspector()
+	await process_frame
+	var picker := palette_picker()
+	expect(PaletteLibrary.PRESETS.size() > 10, "palette library has more than ten built-in choices")
+	expect(picker.selected == 0, "unmatched project colors are labeled as the current project palette")
+	for i in picker.item_count:
+		if picker.get_item_text(i).begins_with("PICO-8"):
+			picker.select(i)
+			picker.item_selected.emit(i)
+			break
+	expect(app.doc.model.palette == PaletteLibrary.PRESETS["PICO-8"] and image_at("idle", 1).get_pixel(3, 2) == previous,
+		"switching presets updates the swatches and leaves artwork colors intact")
+	var palette = app.inspector_panel.palette_panel
+	app.pixel.color = Color("00112288")
+	palette.add_color()
+	expect(app.doc.model.palette.size() == 17 and app.doc.model.palette[-1] == "00112288", "user can add an alpha swatch")
+	app.pixel.color = Color("123456")
+	palette.replace_selected()
+	expect(app.doc.model.palette[-1] == "123456", "replace color edits only the selected swatch")
+	palette.remove_selected()
+	expect(app.doc.model.palette == PaletteLibrary.PRESETS["PICO-8"], "remove color deletes only the selected swatch")
+	palette.show_save()
+	await process_frame
+	var save: ConfirmationDialog
+	for node in app.get_children():
+		if node is ConfirmationDialog and node.title == "保存自定义色板": save = node
+	var name: LineEdit = save.find_children("*", "LineEdit", true, false)[0]
+	name.text = "测试色板"
+	save.confirmed.emit()
+	await process_frame
+	var saved := PaletteLibrary.load_custom(app.data_root)
+	expect(saved.get("测试色板") == PaletteLibrary.PRESETS["PICO-8"], "named custom palette saves on disk")
+	app.new_character("traveler")
+	await process_frame
+	picker = palette_picker()
+	var available := false
+	for i in picker.item_count:
+		if picker.get_item_text(i).begins_with("测试色板"): available = true
+	expect(available, "named palette is available in another project")
+	app.data_root = saved_root
 
 func check_layered_board(output: String) -> void:
 	app.new_character("empty")
@@ -103,6 +483,193 @@ func image_at(action_id: String, frame: int) -> Image:
 	var part: Dictionary = app.doc.model.parts[0]
 	var pose := Character.pose(Character.find_action(app.doc.model, action_id), part.id, frame)
 	return app.doc.images[str(pose.get("asset", part.asset))] as Image
+
+func check_board_background(output: String) -> void:
+	var original_root: String = app.data_root
+	app.data_root = output.path_join("background-preferences")
+	DirAccess.make_dir_recursive_absolute(app.data_root)
+	app.new_character("empty")
+	app.add_part()
+	app.set_mode(1)
+	root.size = Vector2i(960, 640)
+	await process_frame
+	await process_frame
+	var group: Control = app.paint_background_controls
+	var menu: OptionButton = group.find_children("*", "OptionButton", true, false)[0]
+	var picker: ColorPickerButton = group.find_children("*", "ColorPickerButton", true, false)[0]
+	expect(group.visible and picker.get_global_rect().end.x < app.inspector.get_global_rect().position.x,
+		"background controls fit the minimum pixel workspace")
+	var original: String = app.doc.fingerprint()
+	menu.select(0)
+	menu.item_selected.emit(0)
+	expect(app.pixel.board_background == Color("777777") and picker.color == app.pixel.board_background,
+		"medium gray preset updates the board and color swatch")
+	if DisplayServer.get_name() != "headless":
+		await RenderingServer.frame_post_draw
+		var shot := root.get_texture().get_image()
+		var outside := Vector2i(app.pixel.global_position + Vector2(7, 7))
+		expect(shot.get_pixelv(outside).is_equal_approx(Color("777777")), "rendered workspace uses the medium gray background")
+		shot.save_png(output.path_join("gray-paint-board.png"))
+	await click_at(picker.get_global_rect().get_center())
+	expect(picker.get_popup().visible, "toolbar swatch opens the custom background color picker")
+	picker.color = Color("a88f7a")
+	picker.color_changed.emit(picker.color)
+	picker.get_popup().hide()
+	await process_frame
+	var config := ConfigFile.new()
+	var path: String = app.data_root.path_join("paint-board.cfg")
+	expect(menu.selected == 3 and config.load(path) == OK and config.get_value("view", "background", Color.TRANSPARENT) == Color("a88f7a"),
+		"custom color is labeled and stored as a local view preference")
+	expect(app.doc.fingerprint() == original and image_at("idle", 0).is_invisible(), "changing the background leaves frame pixels and project metadata untouched")
+	var exported := Exporter.export_package(app.doc, output, "工程")
+	var reopened := Store.new()
+	var export_path := str(exported.path).path_join("character/character.rigpop.json")
+	expect(exported.error.is_empty() and reopened.open_file(export_path).is_empty()
+		and reopened.images[reopened.model.parts[0].asset].is_invisible(), "exported artwork stays transparent with a custom background")
+	app.set_mode(0)
+	expect(not group.visible, "background controls are scoped to the pixel workspace")
+	menu.select(0)
+	menu.item_selected.emit(0)
+	root.size = Vector2i(1280, 800)
+	app.data_root = original_root
+
+func check_adaptive_checker() -> void:
+	if DisplayServer.get_name() == "headless": return
+	app.new_character("empty")
+	app.add_part()
+	var part := Character.find_part(app.doc.model, app.selected)
+	app.doc.images[part.asset] = Image.create_empty(224, 96, false, Image.FORMAT_RGBA8)
+	app.doc.refresh_textures()
+	app.set_mode(1)
+	app.select_part("")
+	await process_frame
+	await process_frame
+
+	var pixel: Control = app.pixel
+	pixel.fit_board()
+	var bounds: Rect2 = pixel.board.paint_bounds
+	var anchor: Vector2 = pixel.board_origin() + bounds.position * pixel.zoom
+	for level: Vector2i in [Vector2i(28, 8), Vector2i(2, 16), Vector2i(1, 32), Vector2i(0, 64)]:
+		pixel.zoom_at(anchor, level.x - roundi(pixel.zoom))
+		await process_frame
+		await RenderingServer.frame_post_draw
+		var zoom: float = pixel.zoom
+		var side := level.y * zoom
+		var top_left: Vector2 = pixel.global_position + pixel.board_origin() + bounds.position * zoom
+		var shot := root.get_texture().get_image()
+		var first := shot.get_pixelv(Vector2i(top_left + Vector2(0.2, 0.3) * side))
+		var inside := shot.get_pixelv(Vector2i(top_left + Vector2(0.8, 0.3) * side))
+		var horizontal := shot.get_pixelv(Vector2i(top_left + Vector2(1.2, 0.3) * side))
+		var vertical := shot.get_pixelv(Vector2i(top_left + Vector2(0.2, 1.3) * side))
+		var repeat := shot.get_pixelv(Vector2i(top_left + Vector2(2.2, 0.3) * side))
+		expect(first == inside and first == repeat and horizontal == vertical and first != horizontal,
+			"checker uses %d canvas pixels per cell at %.0f percent zoom" % [level.y, zoom * 100.0])
+
+	pixel.fit_board()
+	anchor = pixel.board_origin() + bounds.position * pixel.zoom
+	pixel.zoom_at(anchor, 28 - roundi(pixel.zoom))
+	pixel.pan.x -= anchor.x + 40.0
+	pixel.queue_redraw()
+	await process_frame
+	await RenderingServer.frame_post_draw
+	var shot := root.get_texture().get_image()
+	var edge: Vector2 = pixel.global_position + Vector2(0, anchor.y)
+	var inside := shot.get_pixelv(Vector2i(edge + Vector2(104, 54)))
+	var next := shot.get_pixelv(Vector2i(edge + Vector2(204, 54)))
+	var above := shot.get_pixelv(Vector2i(edge + Vector2(104, -3)))
+	expect(inside == Color(pixel.board_background.darkened(0.08).to_html())
+		and next == Color(pixel.board_background.lightened(0.10).to_html())
+		and above == pixel.board_background, "checker clips at the paper edge and keeps its phase while panning")
+
+func new_character_dialog() -> NewCharacterDialog:
+	for child in app.get_children():
+		if child is NewCharacterDialog and child.visible: return child
+	return null
+
+func check_create_character(output: String) -> void:
+	app.new_character("oc")
+	root.size = Vector2i(960, 640)
+	await process_frame
+	await process_frame
+	for button: Button in app.find_children("*", "Button", true, false):
+		if button.text != "新建": continue
+		await click_at(button.get_global_rect().get_center())
+		break
+	var dialog := new_character_dialog()
+	expect(dialog != null, "library New button opens the new character form")
+	if dialog == null: return
+	expect(dialog.get_ok_button().disabled and dialog.canvas_size() == Vector2i(64, 64), "blank project needs a name and starts at 64 by 64")
+	dialog.title_field.text = "  星光旅人  "
+	dialog.title_field.text_changed.emit(dialog.title_field.text)
+	var full_hd := NewCharacterDialog.SIZES.find(Vector2i(1920, 1080)) + 1
+	dialog.preset.select(full_hd)
+	dialog.preset.item_selected.emit(full_hd)
+	expect(dialog.canvas_size() == Vector2i(1920, 1080) and not dialog.get_ok_button().disabled, "size preset fills both dimensions")
+	dialog.width_field.value = 98
+	await process_frame
+	await process_frame
+	var height := dialog.height_field.get_line_edit()
+	height.grab_focus()
+	await process_frame
+	await process_frame
+	height.select_all()
+	for digit in ["7", "6"]:
+		var key := InputEventKey.new()
+		key.pressed = true
+		key.keycode = digit.unicode_at(0) as Key
+		key.unicode = digit.unicode_at(0)
+		dialog.push_input(key, true)
+	expect(height.text == "76", "height field accepts typed digits before confirmation")
+	if DisplayServer.get_name() != "headless":
+		await RenderingServer.frame_post_draw
+		root.get_texture().get_image().save_png(output.path_join("new-character-dialog.png"))
+	var create_at := Vector2(dialog.position) + dialog.get_ok_button().get_global_rect().get_center()
+	await click_at(create_at)
+	expect(not is_instance_valid(dialog) or not dialog.visible, "mouse click submits the new character dialog")
+	if is_instance_valid(dialog) and dialog.visible:
+		dialog.hide()
+		dialog.queue_free()
+		return
+	expect(app.doc.model.name == "星光旅人" and app.title_label.text == "星光旅人" and app.doc.path.is_empty()
+		and app.library_picker.get_item_text(app.library_picker.selected) == "星光旅人", "named unsaved project appears in title and library")
+	expect(app.mode == 1 and app.doc.model.parts.size() == 1 and app.pixel.image != null
+		and app.pixel.image.get_size() == Vector2i(98, 76) and app.pixel.image.is_invisible(), "custom-size transparent layer is immediately editable")
+	await stroke(Vector2i(42, 35), Color("6dc2ca"))
+	app.seek(3)
+	expect(image_at("idle", 3).get_pixel(42, 35) == Color("6dc2ca"), "initial drawing is visible across the idle frames")
+	var target := output.path_join("named-character")
+	var error: String = app.doc.save_to(target)
+	var reopened := Store.new()
+	var opened := reopened.open_file(target.path_join("character.rigpop.json"))
+	var saved_image: Image = reopened.images.values().front() if not reopened.images.is_empty() else null
+	expect(error.is_empty() and opened.is_empty() and reopened.model.name == "星光旅人"
+		and saved_image != null and saved_image.get_size() == Vector2i(98, 76), "name and custom size survive saving and reopening")
+
+	app.new_character("oc")
+	var template_part_count: int = app.doc.model.parts.size()
+	app.show_new()
+	dialog = new_character_dialog()
+	dialog.title_field.text = "练习角色"
+	dialog.title_field.text_changed.emit(dialog.title_field.text)
+	dialog.source.select(1)
+	dialog.source.item_selected.emit(1)
+	expect(not dialog.size_fields.visible, "template keeps the existing layer dimensions")
+	dialog.get_ok_button().pressed.emit()
+	await process_frame
+	await process_frame
+	expect(app.doc.model.name == "练习角色" and app.doc.model.parts.size() == template_part_count, "new template accepts a name with its parts intact")
+	var pending_doc: RefCounted = app.doc
+	app.show_new()
+	dialog = new_character_dialog()
+	dialog.title_field.text = "第二张画布"
+	dialog.title_field.text_changed.emit(dialog.title_field.text)
+	dialog.get_ok_button().pressed.emit()
+	await process_frame
+	await process_frame
+	expect(app.confirm.visible and app.doc == pending_doc, "new character respects unsaved edits")
+	app.confirm._cancel_pressed()
+	expect(app.doc == pending_doc, "cancel keeps the current character")
+	root.size = Vector2i(1280, 800)
 
 func internal_controls(node: Node) -> Array[Control]:
 	var result: Array[Control] = []
@@ -214,13 +781,35 @@ func _run() -> void:
 	app.resize_dialog()
 	var resize: ConfirmationDialog
 	for node in app.get_children():
-		if node is ConfirmationDialog and node.title == "画布与最近邻重采样": resize = node
+		if node is ConfirmationDialog and node.title == "调整画布大小": resize = node
 	var sizes: Array = resize.find_children("*", "SpinBox", true, false)
 	sizes[0].value = 64
 	sizes[1].value = 32
 	resize.confirmed.emit()
 	expect(image_at("idle", 3).get_size() == Vector2i(64, 32), "current frame canvas can grow")
+	expect(image_at("idle", 3).get_pixel(40, 8).is_equal_approx(Color("f18b80")), "center anchor adds equal padding around original pixels")
+	expect(Character.pose(Character.find_action(app.doc.model, "idle"), id, 3).image_pivot == [8.0, 4.0], "center resize compensates image pivot")
 	expect(image_at("idle", 4).get_size() == Vector2i(16, 16), "resizing preserves other frames")
+	app.undo()
+	await process_frame
+	app.resize_dialog()
+	for node in app.get_children():
+		if node is ConfirmationDialog and node.title == "调整画布大小": resize = node
+	sizes = resize.find_children("*", "SpinBox", true, false)
+	sizes[0].value = 4096
+	sizes[1].value = 2160
+	resize.confirmed.emit()
+	expect(image_at("idle", 3).get_size() == Vector2i(4096, 2160), "canvas supports a 4K exposure")
+	app.pixel.fit_board()
+	expect(app.pixel.zoom < 1.0, "4K canvas can be zoomed to fit")
+	var large_directory := output.path_join("large")
+	var saved_large: String = app.doc.save_to(large_directory)
+	var reopened_large := Store.new()
+	var loaded_large := reopened_large.open_file(large_directory.path_join("character.rigpop.json"))
+	var large_pose := Character.pose(Character.find_action(reopened_large.model, "idle"), id, 3)
+	var large_image: Image = reopened_large.images.get(large_pose.get("asset", ""))
+	expect(saved_large.is_empty() and loaded_large.is_empty() and large_image != null
+		and large_image.get_size() == Vector2i(4096, 2160), "4K exposure survives saving and reopening")
 	app.undo()
 	app.set_mode(0)
 	await process_frame
@@ -240,6 +829,13 @@ func _run() -> void:
 	var package := Exporter.export_package(app.doc, output, "Godot")
 	expect(package.error.is_empty(), "different frame artwork exports to Godot package")
 	await check_layered_board(output)
+	await check_palette_and_corner(output)
+	await check_board_background(output)
+	await check_adaptive_checker()
+	await check_drawing_layers()
+	await check_smudge()
+	await check_paint_inputs()
+	await check_create_character(output)
 	app.new_character("traveler")
 	app.set_mode(1)
 	if DisplayServer.get_name() != "headless":

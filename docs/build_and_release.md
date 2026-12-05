@@ -50,7 +50,7 @@ Windows 系统适配 DLL；`tools/build_psd_helper.ps1` 生成包含 Python 运�
 最终用户不需安装这些开发工具。源码模式使用 PSD 导入前也需运行辅助程序构建脚本。
 
 当前产物为 `build/RigPop.exe`、`build/RigPop.pck`、`build/hosts/`、
-`build/RigPop-0.1.3-win64.zip` 和 `build/SHA256SUMS.txt`。
+`build/RigPop-0.1.4-win64.zip` 和 `build/SHA256SUMS.txt`。
 ZIP 文件名从构建时读取的 `project.godot` 应用版本生成，不需要手动改打包脚本。
 重新打包使用独立暂存目录和明确的文件清单，不会把旧发布目录中的用户作品带进去。
 
@@ -85,14 +85,14 @@ Windows 导出会将图标写入 EXE，Godot 窗口也使用相应设置。无�
 
 ```powershell
 git push origin main
-git tag -a v0.1.3 -m 'RigPop 0.1.3 Windows Demo'
-git push origin v0.1.3
+git tag -a v0.1.4 -m 'RigPop 0.1.4 Windows Demo'
+git push origin v0.1.4
 ```
 
 发布新版本时，请使用与应用版本一致的新标签。
 程序底栏、导出清单和导出说明统一读取 `project.godot` 的 `config/version`。
 标签构建会在下载导出模板之前校验版本，构建后再次核对生成的版本信息。
-本机可先执行 `& $godot --headless --path . --script tools/check_release_version.gd -- --tag v0.1.3`。
+本机可先执行 `& $godot --headless --path . --script tools/check_release_version.gd -- --tag v0.1.4`。
 版本不一致时不要只重新运行旧标签；旧标签仍指向旧提交。应提交修正后使用新的版本标签。
 工作流在 Windows 上下载锁定版本的 Godot 和模板、构建、执行源码检查、打包、验证成品，
 通过后建立标为预览版的 GitHub Release，并附上 ZIP 和 SHA-256 文件。

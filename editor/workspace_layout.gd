@@ -168,12 +168,18 @@ func build_library(parent: Node) -> void:
 		app.tree.hierarchy = not app.tree.hierarchy
 		app.rebuild_tree())
 	hierarchy.toggle_mode = true
-	small_tool(header, "new", "添加空白部件", app.add_part)
-	small_tool(header, "bone", "添加关节", app.add_joint)
+	hierarchy.set_pressed_no_signal(true)
+	small_tool(header, "new", "新建图层", app.add_part)
+	app.add_joint_button = small_tool(header, "bone", "添加关节 · 控制绑定图层的移动和旋转", app.add_joint)
 	small_tool(header, "trash", "删除选中部件（可撤销）", app.delete_part)
 
 	app.tree = LayerTree.new()
 	app.tree.layer_dropped.connect(app.move_layer)
+	app.tree.layer_parent_dropped.connect(app.bind_layer)
+	app.tree.rename_requested.connect(app.rename_layer)
+	app.tree.menu_requested.connect(app.show_layer_menu)
+	app.tree.add_theme_constant_override("item_margin", 16)
+	app.tree.add_theme_constant_override("draw_relationship_lines", 1)
 	app.tree.custom_minimum_size.y = 120
 	app.tree.hide_root = true
 	app.tree.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -235,6 +241,9 @@ func build_workspace(parent: Node) -> void:
 			app.stage.pan = Vector2.ZERO
 			app.stage.auto_fit = true
 		app.update_canvas())
+
+	app.pixel = PixelCanvas.new()
+	build_paint_background(row)
 
 	var rig_tools := HBoxContainer.new()
 	rig_tools.add_theme_constant_override("separation", 2)
@@ -328,14 +337,17 @@ func build_workspace(parent: Node) -> void:
 	app.stage.glue_painted.connect(app.mesh_editing.paint_glue)
 	app.stage.glue_stroke_finished.connect(func() -> void: app.commit_change("涂绘胶水权重"))
 
-	app.pixel = PixelCanvas.new()
 	app.pixel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	app.stage_stack.add_child(app.pixel)
 	app.pixel.stroke_started.connect(app.begin_pixel_stroke)
 	app.pixel.stroke_finished.connect(app.finish_pixel_stroke)
+	app.pixel.layer_move_started.connect(func() -> void: app.playing = false; app.begin_change())
+	app.pixel.layer_moved.connect(app.drag_paint_layer)
+	app.pixel.layer_move_finished.connect(func() -> void: app.commit_change("移动图层"))
 	app.pixel.image_changed.connect(app.refresh_pixel_stroke)
 	app.pixel.zoom_changed.connect(app.update_paint_label)
-	app.pixel.color_picked.connect(func(c: Color) -> void: app.pixel.color = c; app.rebuild_inspector())
+	app.pixel.color_picked.connect(app.inspector_panel.sync_paint_colors)
+	app.pixel.brush_size_changed.connect(app.inspector_panel.sync_brush_size)
 	app.pixel.tool_shortcut.connect(func(_tool: String) -> void: app.rebuild_inspector())
 
 	app.game_container = SubViewportContainer.new()
@@ -354,6 +366,83 @@ func build_workspace(parent: Node) -> void:
 	app.game_world = load("res://runtime/game/world.tscn").instantiate()
 	app.game_viewport.add_child(app.game_world)
 	build_canvas_tools(canvas_row)
+
+func build_paint_background(row: HBoxContainer) -> void:
+	var group := HBoxContainer.new()
+	group.add_theme_constant_override("separation", 4)
+	row.add_child(group)
+	app.paint_background_controls = group
+	divider(group)
+	var onion: Button = app.controls.tool_button(group, "eye", "洋葱皮 · 显示相邻帧", func() -> void:
+		app.pixel.onion = not app.pixel.onion
+		app.pixel.update_onion(app.playing))
+	onion.toggle_mode = true
+	onion.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var onion_settings := MenuButton.new()
+	onion_settings.text = "洋葱皮"
+	onion_settings.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	group.add_child(onion_settings)
+	var onion_menu := onion_settings.get_popup()
+	onion_menu.add_check_item("上一帧", 0)
+	onion_menu.add_check_item("下一帧", 1)
+	onion_menu.add_separator("透明度")
+	for value in [15, 25, 35, 50, 65, 80]:
+		onion_menu.add_radio_check_item("%d%%" % value, value)
+	onion_menu.set_item_checked(0, true)
+	onion_menu.set_item_checked(onion_menu.get_item_index(35), true)
+	onion_menu.id_pressed.connect(func(id: int) -> void:
+		if id == 0: app.pixel.onion_previous = not app.pixel.onion_previous
+		elif id == 1: app.pixel.onion_next = not app.pixel.onion_next
+		else: app.pixel.onion_opacity = id / 100.0
+		onion_menu.set_item_checked(0, app.pixel.onion_previous)
+		onion_menu.set_item_checked(1, app.pixel.onion_next)
+		for value in [15, 25, 35, 50, 65, 80]:
+			onion_menu.set_item_checked(onion_menu.get_item_index(value), is_equal_approx(app.pixel.onion_opacity, value / 100.0))
+		app.pixel.onion = app.pixel.onion_previous or app.pixel.onion_next
+		onion.set_pressed_no_signal(app.pixel.onion)
+		app.pixel.update_onion(app.playing))
+
+	var path: String = app.data_root.path_join("paint-board.cfg")
+	var config := ConfigFile.new()
+	config.load(path)
+	var saved: Variant = config.get_value("view", "background", ThemeKit.PAINT_BACKGROUND)
+	if saved is Color: app.pixel.board_background = saved
+	var presets := [ThemeKit.PAINT_BACKGROUND, Color("b3b3b3"), Color("424242")]
+	var menu := OptionButton.new()
+	menu.custom_minimum_size = Vector2(106, 26)
+	menu.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	menu.tooltip_text = "画板背景"
+	for label in ["背景 · 中灰", "背景 · 浅灰", "背景 · 深灰", "背景 · 自定义"]:
+		menu.add_item(label)
+	menu.set_item_disabled(3, true)
+	group.add_child(menu)
+
+	var color := ColorPickerButton.new()
+	color.custom_minimum_size = Vector2(30, 26)
+	color.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	color.edit_alpha = false
+	color.tooltip_text = "自定义画板背景颜色"
+	color.color = app.pixel.board_background
+	color.get_picker().presets_visible = false
+	ThemeKit.style_color_picker(color.get_picker())
+	group.add_child(color)
+
+	var update_label := func() -> void:
+		var match_index := presets.find(app.pixel.board_background)
+		menu.select(match_index if match_index >= 0 else 3)
+	var save := func() -> void:
+		config.set_value("view", "background", app.pixel.board_background)
+		if config.save(app.data_root.path_join("paint-board.cfg")) != OK:
+			app.notify("无法保存画板背景设置", true)
+	update_label.call()
+	menu.item_selected.connect(func(index: int) -> void:
+		app.pixel.board_background = presets[index]
+		color.color = app.pixel.board_background
+		save.call())
+	color.color_changed.connect(func(value: Color) -> void:
+		app.pixel.board_background = value
+		update_label.call())
+	color.popup_closed.connect(save)
 
 func build_canvas_tools(parent: HBoxContainer) -> void:
 	var rail := PanelContainer.new()
@@ -374,9 +463,9 @@ func build_canvas_tools(parent: HBoxContainer) -> void:
 	build_tool_buttons(app.stage_tools, {"select": "选择部件（A）", "move": shared.move,
 		"rotate": "旋转部件（R） · 拖圆心定位，拖箭头转动，Shift 按 15° 吸附",
 		"marquee": shared.marquee, "lasso": shared.lasso, "hand": shared.hand}, app.stage.set_tool, app.stage.tool_changed, "move")
-	build_tool_buttons(app.pixel_tools, {"move": shared.move, "marquee": shared.marquee,
+	build_tool_buttons(app.pixel_tools, {"move": "移动图层或选区（V）", "marquee": shared.marquee,
 		"lasso": shared.lasso, "hand": shared.hand, "pencil": "铅笔（B）", "eraser": "橡皮擦（E）",
-		"fill": "填充（G）", "picker": "取色（I）"}, app.pixel.set_tool, app.pixel.tool_shortcut, "pencil")
+		"smudge": "涂抹（U）", "fill": "填充（G）", "picker": "取色（I）"}, app.pixel.set_tool, app.pixel.tool_shortcut, "pencil")
 
 func build_tool_buttons(column: Control, tools: Dictionary, choose: Callable, changed: Signal, current: String) -> void:
 	column.add_theme_constant_override("separation", 3)

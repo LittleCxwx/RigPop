@@ -19,6 +19,9 @@ const ThemeKit = preload("res://editor/theme.gd")
 const Icons = preload("res://editor/icons.gd")
 const InspectorPanel = preload("res://editor/inspector_panel.gd")
 const WorkspaceLayout = preload("res://editor/workspace_layout.gd")
+const NewCharacterDialog = preload("res://editor/new_character_dialog.gd")
+const LayerHierarchy = preload("res://editor/layer_hierarchy.gd")
+const LayerStyleDialog = preload("res://editor/layer_style_dialog.gd")
 const Exporter = preload("res://exporters/package_exporter.gd")
 const LIBRARY_TEMPLATES := {"oc": "火柴人 · 三头身底模", "typing_cat": "敲键猫 · 柚柚"}
 
@@ -52,6 +55,7 @@ var desktop_start_button: Button
 var desktop_stop_button: Button
 var bindings_dialog: Control
 var tree: Tree
+var add_joint_button: Button
 var inspector: VBoxContainer
 var inspector_panel: RefCounted
 var stage: Control
@@ -61,6 +65,7 @@ var stage_stack: Control
 var canvas_tool_rail: Control
 var stage_tools: Control
 var rig_canvas_tools: HBoxContainer
+var paint_background_controls: HBoxContainer
 var pixel_tools: Control
 var game_container: SubViewportContainer
 var game_world: Node2D
@@ -119,6 +124,8 @@ func _ready() -> void:
 	doc.saved_fingerprint = doc.fingerprint()
 	build_ui()
 	refresh_all()
+	if not verify and get_tree().current_scene == self and DisplayServer.get_name() != "headless":
+		get_window().mode = Window.MODE_MAXIMIZED
 	confirm.canceled.connect(refresh_library)
 	if verify: verify_install.call_deferred()
 	if data_error != OK:
@@ -157,28 +164,33 @@ func rebuild_tree() -> void:
 	building = true
 	tree.clear()
 	var root := tree.create_item()
-	var pending := Character.draw_order(doc.model)
-	var items := {"": root}
-	for _pass in pending.size() + 1:
-		for i in range(pending.size() - 1, -1, -1):
-			var p: Dictionary = pending[i]
-			if tree.hierarchy and not items.has(p.parent): continue
-			var item := tree.create_item(items[p.parent] if tree.hierarchy else root)
-			item.set_text(0, p.name)
-			if not tree.hierarchy and not str(p.parent).is_empty():
-				item.set_tooltip_text(0, "绑定到「%s」" % Character.find_part(doc.model, p.parent).get("name", p.parent))
-			if p.get("kind", "part") == "joint": item.set_icon(0, Icons.get_icon("bone", 14))
-			item.set_metadata(0, p.id)
-			if p.id != selected and stage != null and stage.selected_ids.has(p.id):
-				item.set_custom_bg_color(0, ThemeKit.SELECT)
-			item.set_custom_color(0, ThemeKit.INK if p.visible else ThemeKit.MUTED)
-			item.add_button(0, Icons.get_icon("eye", 14, ThemeKit.INK_2 if p.visible else ThemeKit.MUTED),
-				0, false, "隐藏部件" if p.visible else "显示部件")
-			items[p.id] = item
-			if p.id == selected: item.select(0)
-			pending.remove_at(i)
+	var order := Character.draw_order(doc.model)
+	order.reverse()
+	var paths := LayerHierarchy.paths(doc.model) if tree.hierarchy else {}
+	var groups := {}
+	for part in order:
+		var parent := LayerHierarchy.display_parent(paths[part.id]) if tree.hierarchy else ""
+		if not groups.has(parent): groups[parent] = []
+		groups[parent].append(part)
+	add_layer_rows(root, "", groups)
 	building = old
 	tree.ensure_cursor_is_visible.call_deferred()
+
+func add_layer_rows(parent_item: TreeItem, parent_id: String, groups: Dictionary) -> void:
+	for p: Dictionary in groups.get(parent_id, []):
+		var item := tree.create_item(parent_item)
+		item.set_text(0, p.name)
+		if not str(p.parent).is_empty():
+			item.set_tooltip_text(0, "绑定到「%s」" % Character.find_part(doc.model, p.parent).get("name", p.parent))
+		if p.get("kind", "part") == "joint": item.set_icon(0, Icons.get_icon("bone", 14))
+		item.set_metadata(0, p.id)
+		if p.id != selected and stage != null and stage.selected_ids.has(p.id):
+			item.set_custom_bg_color(0, ThemeKit.SELECT)
+		item.set_custom_color(0, ThemeKit.INK if p.visible else ThemeKit.MUTED)
+		item.add_button(0, Icons.get_icon("eye", 14, ThemeKit.INK_2 if p.visible else ThemeKit.MUTED),
+			0, false, "隐藏部件" if p.visible else "显示部件")
+		if p.id == selected: item.select(0)
+		add_layer_rows(item, p.id, groups)
 
 func move_layer(source: String, target: String, above: bool) -> void:
 	var part := Character.find_part(doc.model, source)
@@ -186,6 +198,94 @@ func move_layer(source: String, target: String, above: bool) -> void:
 	if part.is_empty() or other.is_empty() or source == target: return
 	edit("调整图层顺序", func() -> void: place_layer(part, other, above))
 	select_part(source)
+
+func bind_layer(id: String, parent: String) -> void:
+	var part := Character.find_part(doc.model, id)
+	if part.is_empty() or part.parent == parent: return
+	if not LayerHierarchy.can_attach(LayerHierarchy.paths(doc.model), id, parent):
+		notify("无法绑定到该图层。新绑定最多三层，且不能形成循环。", true)
+		rebuild_inspector.call_deferred()
+		return
+	edit("修改父图层", func() -> void: Character.reparent(doc.model, id, parent))
+	select_part(id)
+
+func show_layer_menu(id: String, at: Vector2) -> void:
+	var part := Character.find_part(doc.model, id)
+	if part.is_empty(): return
+	var menu := PopupMenu.new()
+	menu.theme = theme
+	menu.add_item("重命名", 0)
+	menu.add_item("图层样式…", 1)
+	menu.set_item_disabled(1, part.get("kind", "part") == "joint")
+	menu.add_item("调整画布大小…", 2)
+	menu.set_item_disabled(2, part.get("kind", "part") == "joint")
+	menu.add_separator()
+	var parents := PopupMenu.new()
+	parents.name = "Parents"
+	menu.add_child(parents)
+	menu.add_submenu_item("父图层", "Parents")
+	parents.add_item("设为顶层")
+	parents.set_item_metadata(0, "")
+	parents.set_item_disabled(0, str(part.parent).is_empty())
+	var paths := LayerHierarchy.paths(doc.model)
+	for candidate in Character.draw_order(doc.model):
+		if not LayerHierarchy.can_attach(paths, id, candidate.id) and candidate.id != part.parent: continue
+		parents.add_item(str(candidate.name))
+		var index := parents.item_count - 1
+		parents.set_item_metadata(index, candidate.id)
+		parents.set_item_disabled(index, candidate.id == part.parent)
+	parents.index_pressed.connect(func(index: int) -> void: bind_layer.call_deferred(id, str(parents.get_item_metadata(index))))
+	menu.id_pressed.connect(func(choice: int) -> void:
+		if choice == 0: rename_layer.call_deferred(id)
+		elif choice == 1: show_layer_style.call_deferred(id)
+		elif choice == 2: resize_layer_canvas.call_deferred(id))
+	menu.popup_hide.connect(menu.queue_free)
+	add_child(menu)
+	menu.position = Vector2i(at)
+	menu.popup()
+
+func rename_layer(id: String) -> void:
+	var part := Character.find_part(doc.model, id)
+	if part.is_empty(): return
+	flush_field()
+	var dialog := ConfirmationDialog.new()
+	dialog.theme = theme
+	dialog.title = "重命名图层"
+	dialog.ok_button_text = "重命名"
+	dialog.cancel_button_text = "取消"
+	var field := LineEdit.new()
+	field.text = part.name
+	field.custom_minimum_size.x = 300
+	dialog.add_child(field)
+	dialog.register_text_enter(field)
+	field.text_changed.connect(func(value: String) -> void: dialog.get_ok_button().disabled = value.strip_edges().is_empty())
+	dialog.confirmed.connect(func() -> void:
+		var new_name := field.text.strip_edges()
+		if not new_name.is_empty() and new_name != part.name:
+			edit("重命名图层", func() -> void: part.name = new_name)
+			rebuild_tree()
+			rebuild_inspector()
+		dialog.queue_free())
+	dialog.canceled.connect(dialog.queue_free)
+	add_child(dialog)
+	dialog.popup_centered()
+	field.grab_focus()
+	field.select_all()
+
+func show_layer_style(id: String) -> void:
+	var part := Character.find_part(doc.model, id)
+	if part.is_empty() or part.get("kind", "part") == "joint": return
+	flush_field()
+	select_part(id)
+	var dialog := LayerStyleDialog.new()
+	dialog.setup(self, part)
+	add_child(dialog)
+	var at := Vector2i(18, tree.global_position.y + 32)
+	dialog.popup(Rect2i(at, Vector2i(310, 0)))
+
+func resize_layer_canvas(id: String) -> void:
+	select_part(id)
+	resize_dialog()
 
 func place_layer(part: Dictionary, relative: Dictionary, above: bool = true) -> void:
 	var order := Character.draw_order(doc.model)
@@ -276,7 +376,9 @@ func update_canvas(preserve_motion: bool = false) -> void:
 	canvas_tool_rail.visible = mode != 2
 	stage_tools.visible = mode in [0, 3]
 	rig_canvas_tools.visible = stage.visible
+	paint_background_controls.visible = pixel.visible
 	pixel_tools.visible = mode == 1
+	add_joint_button.visible = mode == 0
 	for i in 4: mode_buttons[i].button_pressed = mode == i
 	stage.selected = selected
 	stage.update_view(doc.model, doc.textures, action_id, frame, preserve_motion or playing)
@@ -312,6 +414,7 @@ func update_paint_board(keep_selection: bool = false) -> void:
 	var editable: bool = not part.is_empty() and part.get("kind", "part") != "joint" and Character.visible_with_parent(doc.model, part, clip, frame)
 	pixel.set_board(doc.get_instance_id(), doc.model, doc.textures, stage.bounds,
 		action_id, frame, part, doc.images.get(asset) if editable else null, keep_selection)
+	pixel.update_onion(playing)
 
 func update_paint_label() -> void:
 	var part := Character.find_part(doc.model, selected)
@@ -447,6 +550,13 @@ func drag_part(id: String, offset: Vector2) -> void:
 			move_part(part, offset, transforms, clip)
 	update_canvas()
 
+func drag_paint_layer(offset: Vector2) -> void:
+	var part := Character.find_part(doc.model, selected)
+	if part.is_empty(): return
+	var clip := Character.find_action(doc.model, action_id)
+	move_part(part, offset, Character.transforms(doc.model, clip, frame), clip)
+	update_paint_board(true)
+
 func has_selected_parent(part: Dictionary, ids: PackedStringArray) -> bool:
 	var parent := str(part.parent)
 	while not parent.is_empty():
@@ -575,7 +685,7 @@ func set_zoom(amount: int) -> void:
 	if mode == 1: pixel.zoom_at(pixel.size * 0.5, amount)
 	else:
 		stage.auto_fit = false
-		stage.zoom = clampi(stage.zoom + amount, 1, 20)
+		stage.step_zoom(amount)
 	update_canvas()
 
 func notify(text: String, error: bool = false) -> void:
@@ -658,22 +768,21 @@ func file_selected(path: String) -> void:
 	elif file_purpose == "pet_project": guard(func() -> void: import_pet_project(path))
 
 func show_new() -> void:
-	var dialog := AcceptDialog.new()
-	dialog.title = "新建角色"
-	dialog.min_size = Vector2i(400, 200)
-	var col := VBoxContainer.new()
-	dialog.add_child(col)
-	for kind in LIBRARY_TEMPLATES:
-		controls.outline_button(col, LIBRARY_TEMPLATES[kind], func() -> void: dialog.queue_free(); guard(func() -> void: new_character(kind)))
-	controls.outline_button(col, "火柴人桌宠 · 绑定键盘或数位板", func() -> void: dialog.queue_free(); show_new_desktop_pet())
-	controls.outline_button(col, "从 PSD 导入分层角色", func() -> void: dialog.queue_free(); guard(asset_import.import_psd))
-	controls.outline_button(col, "空白角色", func() -> void: dialog.queue_free(); guard(func() -> void: new_character("empty")))
+	flush_field()
+	var dialog := NewCharacterDialog.new()
+	dialog.theme = theme
+	dialog.setup(controls, LIBRARY_TEMPLATES)
+	dialog.create_requested.connect(func(kind: String, character_name: String, canvas_size: Vector2i) -> void:
+		if kind == "desktop":
+			show_new_desktop_pet.call_deferred(character_name)
+		else:
+			guard.call_deferred(new_character.bind(kind, character_name, canvas_size)))
+	dialog.psd_requested.connect(func() -> void: guard.call_deferred(asset_import.import_psd))
 	add_child(dialog)
-	dialog.popup_centered()
-	dialog.canceled.connect(dialog.queue_free)
-	dialog.confirmed.connect(dialog.queue_free)
+	dialog.popup_centered(Vector2i(430, 0))
+	dialog.title_field.grab_focus()
 
-func show_new_desktop_pet() -> void:
+func show_new_desktop_pet(character_name: String = "") -> void:
 	var dialog := ConfirmationDialog.new()
 	dialog.title = "新建火柴人桌宠"
 	dialog.ok_button_text = "创建"
@@ -695,7 +804,7 @@ func show_new_desktop_pet() -> void:
 			if boxes[kind].button_pressed: items.append(DesktopProfiles.profile(kind))
 		dialog.queue_free()
 		guard(func() -> void:
-			new_character("oc")
+			new_character("oc", character_name)
 			edit("绑定桌宠配置", func() -> void: doc.model.modules[DesktopProfiles.MODULE] = {"items": items, "active": 0})
 			set_mode(3)))
 	dialog.canceled.connect(dialog.queue_free)
@@ -710,23 +819,25 @@ func show_desktop_profiles() -> void:
 	add_child(dialog)
 	dialog.popup_centered(Vector2i(568, 360))
 
-func new_character(kind: String) -> void:
-	doc = Templates.make(kind)
-	active_template = kind if LIBRARY_TEMPLATES.has(kind) else ""
+func new_character(kind: String, character_name: String = "", canvas_size := Vector2i.ZERO) -> void:
+	var paint_blank := kind == "empty" and canvas_size != Vector2i.ZERO
+	if paint_blank:
+		doc = Templates.make_blank(character_name, canvas_size)
+		pixel_frame_edit = false
+	else:
+		doc = Templates.make(kind)
+		if not character_name.is_empty(): doc.model.name = character_name
+	active_template = kind if character_name.is_empty() and LIBRARY_TEMPLATES.has(kind) else ""
 	if not active_template.is_empty(): doc.saved_fingerprint = doc.fingerprint()
-	if kind == "empty":
-		doc.model = Character.empty("未命名角色")
-		doc.model.actions = [Character.action("idle", "待机")]
-		for binding in doc.model.bindings:
-			if binding.command == "wave": binding.command = "idle"
-		doc.images.clear()
-		doc.refresh_textures()
 	history = History.new()
 	playing = false
 	frame = 0
 	action_id = "idle"
 	refresh_all()
-	if mode == 2: game_world.configure(doc.model, doc.textures)
+	if paint_blank:
+		set_mode(1)
+		pixel.set_tool("pencil")
+	elif mode == 2: game_world.configure(doc.model, doc.textures)
 
 func duplicate_character() -> void:
 	active_template = ""
@@ -740,10 +851,19 @@ func duplicate_character() -> void:
 
 func add_part() -> void:
 	var id := Character.uid("part")
-	edit("添加部件", func() -> void:
-		var p := Character.part(id, "新部件", selected, [0, 0], [8, 8], 6)
+	var paths := LayerHierarchy.paths(doc.model)
+	var parent := LayerHierarchy.display_parent(paths.get(selected, PackedStringArray()))
+	var order := Character.draw_order(doc.model)
+	order.reverse()
+	var top_sibling := {}
+	for part in order:
+		if LayerHierarchy.display_parent(paths[part.id]) == parent:
+			top_sibling = part
+			break
+	edit("新建图层", func() -> void:
+		var p := Character.part(id, "新图层", parent, [0, 0], [8, 8], 6)
 		doc.model.parts.append(p)
-		place_layer(p, Character.find_part(doc.model, selected))
+		place_layer(p, top_sibling)
 		var img := Image.create(16, 16, false, Image.FORMAT_RGBA8)
 		img.fill(Color.TRANSPARENT)
 		doc.images[p.asset] = img
@@ -1085,6 +1205,11 @@ func _notification(what: int) -> void:
 
 func _shortcut_input(event: InputEvent) -> void:
 	if is_instance_valid(bindings_dialog): return
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F11:
+		var window := get_window()
+		window.mode = Window.MODE_WINDOWED if window.mode == Window.MODE_MAXIMIZED else Window.MODE_MAXIMIZED
+		get_viewport().set_input_as_handled()
+		return
 	if event is InputEventKey and event.pressed and not event.echo and event.ctrl_pressed:
 		match event.keycode:
 			KEY_S:
@@ -1099,7 +1224,9 @@ func _shortcut_input(event: InputEvent) -> void:
 
 func flush_field() -> void:
 	var focus := get_viewport().gui_get_focus_owner()
-	if focus is LineEdit: focus.release_focus()
+	if focus is LineEdit:
+		if focus.get_parent() is SpinBox: focus.get_parent().apply()
+		focus.release_focus()
 
 func read_recent(directory: String) -> void:
 	var path := directory.path_join("recent.json")
@@ -1234,12 +1361,17 @@ func copy_previous_frame() -> void:
 	var p := Character.find_part(doc.model, selected)
 	var clip := Character.find_action(doc.model, action_id)
 	if frame <= 0 or p.is_empty() or clip.is_empty(): return
-	var previous := str(Character.pose(clip, selected, frame - 1).get("asset", p.asset))
+	var previous_pose := Character.pose(clip, selected, frame - 1)
+	var previous := str(previous_pose.get("asset", p.asset))
 	if not doc.images.has(previous): return
 	edit("复制上一帧图片", func() -> void:
 		var asset := prepare_frame_image(false, true)
 		if asset.is_empty(): return
 		doc.images[asset] = doc.images[previous].duplicate()
+		var pose := Character.pose(clip, selected, frame)
+		pose.erase("image_pivot")
+		if previous_pose.has("image_pivot"): pose.image_pivot = previous_pose.image_pivot
+		Character.set_key(clip, selected, frame, pose)
 		doc.refresh_textures())
 
 func crop_image() -> void:
@@ -1262,33 +1394,87 @@ func resize_dialog() -> void:
 	if p.is_empty(): return
 	var asset := current_asset(p)
 	var frame_only := mode == 1 and pixel_frame_edit
-	var img: Image = doc.images[asset]
+	var img: Image = doc.images.get(asset)
+	if img == null: return
 	var dialog := ConfirmationDialog.new()
-	dialog.title = "画布与最近邻重采样"
+	dialog.title = "调整画布大小"
+	dialog.theme = theme
+	dialog.ok_button_text = "应用"
+	dialog.cancel_button_text = "取消"
 	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 10)
 	dialog.add_child(col)
-	var w := controls.number_field(col, "宽 / px", img.get_width(), 1, 512, 1, func(_v: float) -> void: pass)
-	var h := controls.number_field(col, "高 / px", img.get_height(), 1, 512, 1, func(_v: float) -> void: pass)
-	var resample := controls.check_field(col, "重采样像素（否则只改变画布）", false, func(_v: bool) -> void: pass)
+	var w := controls.number_field(col, "宽度 / px", img.get_width(), 1, 4096, 1, func(_v: float) -> void: pass)
+	var h := controls.number_field(col, "高度 / px", img.get_height(), 1, 4096, 1, func(_v: float) -> void: pass)
+	var method := OptionButton.new()
+	for label in ["仅调整画布", "最近邻重采样", "Lanczos 重采样"]: method.add_item(label)
+	col.add_child(method)
+	var anchor_row := HBoxContainer.new()
+	col.add_child(anchor_row)
+	var anchor_label := controls.label("画布锚点")
+	anchor_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	anchor_row.add_child(anchor_label)
+	var anchors := GridContainer.new()
+	anchors.columns = 3
+	anchor_row.add_child(anchors)
+	var group := ButtonGroup.new()
+	for i in 9:
+		var point := Button.new()
+		point.text = ["↖", "↑", "↗", "←", "•", "→", "↙", "↓", "↘"][i]
+		point.tooltip_text = ["左上", "上中", "右上", "左中", "中心", "右中", "左下", "下中", "右下"][i]
+		point.custom_minimum_size = Vector2(36, 30)
+		point.toggle_mode = true
+		point.button_group = group
+		point.set_meta("anchor", Vector2(i % 3, floori(i / 3.0)) * 0.5)
+		controls.style_outline(point)
+		anchors.add_child(point)
+		point.set_pressed_no_signal(i == 4)
+	method.item_selected.connect(func(index: int) -> void:
+		for point: Button in anchors.get_children(): point.disabled = index != 0)
 	dialog.confirmed.connect(func() -> void:
+		for field in [w, h]:
+			if field.get_line_edit().has_focus(): field.apply()
 		edit("调整图片尺寸", func() -> void:
+			var size := Vector2i(int(w.value), int(h.value))
+			if size == img.get_size(): return
 			var next := img.duplicate() as Image
-			if resample.button_pressed:
-				next.resize(int(w.value), int(h.value), Image.INTERPOLATE_NEAREST)
-				if not frame_only and asset == p.asset:
-					p.pivot = [float(p.pivot[0]) * w.value / img.get_width(), float(p.pivot[1]) * h.value / img.get_height()]
+			var clip := Character.find_action(doc.model, action_id)
+			var pose := Character.pose(clip, p.id, frame)
+			var resize_scale := Vector2.ONE
+			var offset := Vector2i.ZERO
+			if method.selected > 0:
+				next.resize(size.x, size.y, Image.INTERPOLATE_NEAREST if method.selected == 1 else Image.INTERPOLATE_LANCZOS)
+				resize_scale = Vector2(size) / Vector2(img.get_size())
 			else:
-				next = Image.create(int(w.value), int(h.value), false, Image.FORMAT_RGBA8)
-				next.fill(Color.TRANSPARENT)
-				next.blit_rect(img, Rect2i(Vector2i.ZERO, img.get_size()), Vector2i.ZERO)
+				var anchor: Vector2 = group.get_pressed_button().get_meta("anchor")
+				offset = Vector2i((Vector2(size - img.get_size()) * anchor).floor())
+				next = Image.create_empty(size.x, size.y, false, Image.FORMAT_RGBA8)
+				var source := Rect2i(-offset, size).intersection(Rect2i(Vector2i.ZERO, img.get_size()))
+				next.blit_rect(img, source, source.position + offset)
 			var target := prepare_frame_image(false, true) if frame_only else asset
 			if target.is_empty(): return
+			if frame_only:
+				var pivot := Character.image_pivot(p, pose) * resize_scale + Vector2(offset)
+				pose.asset = target
+				pose.image_pivot = [pivot.x, pivot.y]
+				Character.set_key(clip, p.id, frame, pose)
+			else:
+				for part in doc.model.parts:
+					for action in doc.model.actions:
+						for key in action.tracks.get(part.id, []):
+							if str(key.get("asset", part.asset)) != asset: continue
+							if not key.has("image_pivot") and part.asset == asset: continue
+							var pivot := Character.image_pivot(part, key) * resize_scale + Vector2(offset)
+							key.image_pivot = [pivot.x, pivot.y]
+					if part.asset == asset:
+						var pivot := Character.vec(part.pivot) * resize_scale + Vector2(offset)
+						part.pivot = [pivot.x, pivot.y]
 			doc.images[target] = next
 			doc.refresh_textures())
 		dialog.queue_free())
 	dialog.canceled.connect(dialog.queue_free)
 	add_child(dialog)
-	dialog.popup_centered(Vector2i(350, 180))
+	dialog.popup_centered(Vector2i(390, 270))
 
 func show_controls() -> void:
 	if is_instance_valid(bindings_dialog): return

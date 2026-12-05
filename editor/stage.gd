@@ -46,7 +46,7 @@ var selection_shape := SelectionShape.new()
 var selection_add := false
 var selection_subtract := false
 var rotation_drag := {}
-var zoom := 7
+var zoom := 7.0
 var pan := Vector2.ZERO
 var bones := true
 var checker := true
@@ -292,7 +292,7 @@ func section_layout(part: Dictionary) -> Dictionary:
 	if not transforms.has(part.id) or not profile.has("chain"): return {}
 	var t: Transform2D = transforms[part.id]
 	return {"transform": t, "profile": profile, "rect": view.physics_rect(part, texture),
-		"dimensions": texture.get_size(), "pivot": Character.vec(part.pivot)}
+		"dimensions": texture.get_size(), "pivot": view.image_pivot(part)}
 
 func section_to_screen(t: Transform2D, point: Vector2) -> Vector2:
 	var world := t * point
@@ -332,7 +332,7 @@ func draw_section_edge(edge: Array, a: Vector2, b: Vector2, neutral: PackedVecto
 
 func draw_section_dividers(part: Dictionary, layout: Dictionary, image: Image) -> void:
 	var profile: Dictionary = layout.profile
-	var pivot := Character.vec(part.pivot)
+	var pivot: Vector2 = layout.pivot
 	var size_in_pixels := Vector2(image.get_size())
 	for i in profile.chain.size():
 		var segment: Dictionary = profile.chain[i]
@@ -701,6 +701,12 @@ func _resize_view() -> void:
 func origin() -> Vector2:
 	return (size * 0.5 - bounds.get_center() * zoom).round() + pan
 
+func step_zoom(amount: int) -> void:
+	if zoom < 1.0 or (zoom == 1.0 and amount < 0):
+		zoom = clampf(zoom * (1.25 if amount > 0 else 0.8), 0.01, 1.0)
+	else:
+		zoom = clampf(zoom + amount, 1.0, 20.0)
+
 func update_view(model: Dictionary, textures: Dictionary, action: String, frame: int, preserve_motion: bool = false) -> void:
 	if not is_same(view.model, model):
 		view.preview_part = ""
@@ -720,18 +726,20 @@ func update_view(model: Dictionary, textures: Dictionary, action: String, frame:
 	for p in model.get("parts", []):
 		if not transforms.has(p.id): continue
 		# Include swapped artwork without changing the camera on every frame.
-		var assets := {str(p.asset): true}
+		var artworks := [p]
 		var sweep: bool = tool == "rotate" and p.id == selected
 		for key in clip.get("tracks", {}).get(p.id, []):
-			if key.has("asset"): assets[str(key.asset)] = true
+			if key.has("asset") or key.has("image_pivot"):
+				artworks.append({"asset": key.get("asset", p.asset), "pivot": key.get("image_pivot", p.pivot)})
 			if key.has("rotation") and (key.get("rotation_spin", false) or clip.get("rotation_interpolation") == "continuous"):
 				sweep = true
-		var pivot := Character.vec(p.pivot)
 		var center := Character.rotation_pivot(p)
 		var radius := 0.0
-		for asset in assets:
+		for artwork in artworks:
+			var asset: String = artwork.asset
 			if not textures.has(asset): continue
 			var tex: Texture2D = textures[asset]
+			var pivot := Character.vec(artwork.pivot)
 			for point in [Vector2.ZERO, Vector2(tex.get_width(), 0), tex.get_size(), Vector2(0, tex.get_height())]:
 				var local: Vector2 = point - pivot
 				var pos: Vector2 = transforms[p.id] * local
@@ -747,7 +755,8 @@ func update_view(model: Dictionary, textures: Dictionary, action: String, frame:
 	if dragging or dragged_vertex >= 0 or not glue_stroke_points.is_empty() or not rotation_drag.is_empty():
 		pan += previous_origin - origin()
 	elif auto_fit:
-		zoom = clampi(int(minf((size.x - 64) / maxf(1, bounds.size.x), (size.y - 64) / maxf(1, bounds.size.y))), 1, 8)
+		var fit := minf((size.x - 64) / maxf(1, bounds.size.x), (size.y - 64) / maxf(1, bounds.size.y))
+		zoom = clampf(floorf(fit) if fit >= 1.0 else fit, 0.01, 8.0)
 	view.model = model
 	view.textures = textures
 	view.action_id = action
@@ -817,7 +826,7 @@ func _draw() -> void:
 			var tex: Texture2D = view.textures[asset]
 			var corners := PackedVector2Array()
 			for point in [Vector2.ZERO, Vector2(tex.get_width(), 0), tex.get_size(), Vector2(0, tex.get_height()), Vector2.ZERO]:
-				corners.append(section_to_screen(t, point - Character.vec(p.pivot)))
+				corners.append(section_to_screen(t, point - view.image_pivot(p)))
 
 			draw_polyline(corners, Color(ThemeKit.PAPER, 0.85) if p.id == selected else Color("bba6e5"), 1.0, true)
 			for i in range(corners.size() - 1):
@@ -886,7 +895,7 @@ func _gui_input(event: InputEvent) -> void:
 		if event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN] and event.pressed:
 			var anchor: Vector2 = (event.position - origin()) / zoom
 			auto_fit = false
-			zoom = clampi(zoom + (1 if event.button_index == MOUSE_BUTTON_WHEEL_UP else -1), 1, 20)
+			step_zoom(1 if event.button_index == MOUSE_BUTTON_WHEEL_UP else -1)
 			pan += event.position - origin() - anchor * zoom
 			view.scale = Vector2(zoom, zoom)
 			ghost.scale = view.scale
@@ -1048,10 +1057,11 @@ func hit_test(pos: Vector2) -> String:
 		var asset := str(pose.get("asset", p.asset))
 		if not transforms.has(p.id) or not view.textures.has(asset) or not Character.visible_with_parent(view.model, p, clip, view.frame):
 			continue
-		var local: Vector2 = transforms[p.id].affine_inverse() * pos + Character.vec(p.pivot)
+		var pivot: Vector2 = view.image_pivot(p)
+		var local: Vector2 = transforms[p.id].affine_inverse() * pos + pivot
 		var img: Image = view.textures[asset].get_image()
 		if view.mesh_points.has(p.id):
-			var uv := ArtMesh.uv_at(p.mesh, view.mesh_points[p.id], local - Character.vec(p.pivot))
+			var uv := ArtMesh.uv_at(p.mesh, view.mesh_points[p.id], local - pivot)
 			if ArtMesh.opaque(img, uv): return p.id
 			continue
 		if Rect2(Vector2.ZERO, img.get_size()).has_point(local) and img.get_pixelv(Vector2i(local)).a > 0.1:

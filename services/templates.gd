@@ -51,11 +51,7 @@ static func make(kind: String = "kiki") -> RefCounted:
 	if kind == "lingxi":
 		return make_lingxi()
 	if kind == "traveler": return make_biped()
-	if kind == "empty":
-		var empty := Store.new()
-		empty.model = Character.empty("未命名角色")
-		empty.model.actions = [Character.action("idle", "待机")]
-		return empty
+	if kind == "empty": return make_blank("未命名角色")
 	var doc := Store.new()
 	doc.model = Character.empty("果冻团子")
 	var m: Dictionary = doc.model
@@ -75,6 +71,20 @@ static func make(kind: String = "kiki") -> RefCounted:
 		Character.set_key(wave, "body", f, {"position": [[0, -3, 3, 0][f / 2], -4], "rotation": [-8, 0, 8, 0][f / 2]})
 	m.actions = [idle, wave]
 	doc.refresh_textures()
+	return doc
+
+static func make_blank(title: String, canvas_size := Vector2i.ZERO) -> RefCounted:
+	var doc := Store.new()
+	doc.model = Character.empty(title)
+	doc.model.actions = [Character.action("idle", "待机")]
+	for binding in doc.model.bindings:
+		if binding.command == "wave": binding.command = "idle"
+	if canvas_size.x > 0 and canvas_size.y > 0:
+		var layer := Character.part(Character.uid("part"), "图层 1", "", [0, 0],
+			[floori(canvas_size.x * 0.5), canvas_size.y], 0)
+		doc.model.parts.append(layer)
+		doc.images[layer.asset] = Image.create_empty(canvas_size.x, canvas_size.y, false, Image.FORMAT_RGBA8)
+		doc.refresh_textures()
 	return doc
 
 static func make_adventurer() -> RefCounted:

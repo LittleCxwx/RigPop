@@ -8,14 +8,21 @@ const DesktopStates = preload("res://core/desktop_states.gd")
 const Rig = preload("res://core/rig.gd")
 const ThemeKit = preload("res://editor/theme.gd")
 const ScrubSpinBox = preload("res://editor/scrub_spin_box.gd")
+const PalettePanel = preload("res://editor/palette_panel.gd")
+const BrushTips = preload("res://editor/brush_tips.gd")
+const LayerHierarchy = preload("res://editor/layer_hierarchy.gd")
 
 var app: Control
 var tabs: HBoxContainer
 var scroll: ScrollContainer
 var page := "部件"
+var palette_panel: PalettePanel
+var paint_colors: Array[ColorPickerButton] = []
+var brush_size_field: SpinBox
 
 func _init(editor: Control) -> void:
 	app = editor
+	palette_panel = PalettePanel.new(app)
 
 func build_tabs(container: HBoxContainer, content_scroll: ScrollContainer) -> void:
 	tabs = container
@@ -37,6 +44,8 @@ func show_page(title: String) -> void:
 
 func render() -> void:
 	if app.inspector == null: return
+	paint_colors.clear()
+	brush_size_field = null
 	tabs.visible = app.mode == 0
 	for child in app.inspector.get_children():
 		app.inspector.remove_child(child)
@@ -56,8 +65,8 @@ func render() -> void:
 		return
 	var p := Character.find_part(app.doc.model, app.selected)
 	if p.is_empty():
-		section("尚无部件")
-		app.controls.action_row(app.inspector, "添加部件", "new", app.add_part)
+		section("尚无图层" if app.doc.model.parts.is_empty() else "未选中图层")
+		app.controls.action_row(app.inspector, "新建图层", "new", app.add_part)
 		return
 	if app.mode == 1 and p.get("kind", "part") != "joint":
 		pixel_inspector(p)
@@ -135,18 +144,14 @@ func part_inspector(p: Dictionary) -> void:
 	parent_picker.fit_to_longest_item = false
 	parent_picker.add_item("无父节点")
 	parent_picker.set_item_metadata(0, "")
+	var paths := LayerHierarchy.paths(app.doc.model)
 	for candidate in app.doc.model.parts:
-		if candidate.id == app.selected: continue
+		if candidate.id != p.parent and not LayerHierarchy.can_attach(paths, p.id, candidate.id): continue
 		parent_picker.add_item(("关节 · " if candidate.get("kind", "part") == "joint" else "") + candidate.name)
 		parent_picker.set_item_metadata(parent_picker.item_count - 1, candidate.id)
 		if candidate.id == p.parent: parent_picker.select(parent_picker.item_count - 1)
 	parent_picker.item_selected.connect(func(i: int) -> void:
-		app.begin_change()
-		if not Character.reparent(app.doc.model, p.id, str(parent_picker.get_item_metadata(i))):
-			app.notify("无法挂接到自己的子节点", true)
-		app.commit_change("修改父节点")
-		app.rebuild_tree()
-		app.rebuild_inspector.call_deferred())
+		app.bind_layer.call_deferred(p.id, str(parent_picker.get_item_metadata(i))))
 	row.add_child(parent_picker)
 
 	section("变换" if not app.key_edit else "关键帧变换")
@@ -520,39 +525,58 @@ func pixel_inspector(p: Dictionary) -> void:
 		option.tooltip_text = ["只修改当前帧的像素", "修改使用这张图片的所有帧"][i]
 
 	if app.pixel.tool in ["pencil", "eraser"]:
-		app.controls.number_field(app.inspector, "笔刷大小 / px", app.pixel.brush_size, 1, 32, 1, func(value: float) -> void:
-			app.pixel.brush_size = int(value))
+		var tips := OptionButton.new()
+		tips.tooltip_text = "笔刷形状"
+		var keys := BrushTips.NAMES.keys()
+		for key in keys: tips.add_item(BrushTips.NAMES[key])
+		tips.select(keys.find(app.pixel.brush_tip))
+		app.inspector.add_child(tips)
+		tips.item_selected.connect(func(index: int) -> void:
+			app.pixel.brush_tip = keys[index]
+			app.rebuild_inspector.call_deferred())
+	if app.pixel.tool in ["pencil", "eraser", "smudge"]:
+		var is_smudge: bool = app.pixel.tool == "smudge"
+		brush_size_field = app.controls.number_field(app.inspector, "涂抹大小 / px" if is_smudge else "笔刷大小 / px",
+			app.pixel.active_brush_size(), 1, 256, 1, func(value: float) -> void: app.pixel.set_active_brush_size(int(value)))
+		brush_size_field.tooltip_text = "[ / ] 调整大小，按住 Shift 每次调整 8 px"
+		if is_smudge:
+			app.controls.number_field(app.inspector, "涂抹强度 / %", app.pixel.smudge_strength * 100.0, 0, 100, 1,
+				func(value: float) -> void: app.pixel.smudge_strength = value * 0.01)
+		var stable: SpinBox = app.controls.number_field(app.inspector, "笔画稳定", app.pixel.smoothing, 0, 10, 1, func(value: float) -> void:
+			app.pixel.smoothing = int(value))
+		stable.tooltip_text = "0 级直接跟随指针，级别越高时画笔跟随越慢。"
+		if app.pixel.tool == "pencil":
+			var perfect: CheckBox = app.controls.check_field(app.inspector, "像素完美（Pixel Perfect）", app.pixel.pixel_perfect, func(value: bool) -> void:
+				app.pixel.pixel_perfect = value)
+			perfect.tooltip_text = "1 px 像素笔去除同一笔画中的 L 形拐角。"
+			perfect.disabled = app.pixel.brush_size != 1 or app.pixel.brush_tip != "pixel"
+			brush_size_field.value_changed.connect(func(value: float) -> void:
+				perfect.disabled = int(value) != 1 or app.pixel.brush_tip != "pixel")
 
-	var picker := ColorPickerButton.new()
-	picker.color = app.pixel.color
-	picker.custom_minimum_size.y = 30
-	picker.edit_alpha = true
-	picker.color_changed.connect(func(c: Color) -> void: app.pixel.color = c)
-	app.inspector.add_child(picker)
-	ThemeKit.style_color_picker(picker.get_picker())
+	section("画笔颜色")
+	var colors := HBoxContainer.new()
+	app.inspector.add_child(colors)
+	for i in 2:
+		var channel := VBoxContainer.new()
+		channel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		colors.add_child(channel)
+		channel.add_child(app.controls.label("左键 · 主色" if i == 0 else "右键 · 副色", 12, ThemeKit.INK_2))
+		var picker := ColorPickerButton.new()
+		picker.custom_minimum_size.y = 30
+		picker.tooltip_text = "Alt + %s拖动取色" % ("左键" if i == 0 else "右键")
+		channel.add_child(picker)
+		var wheel := picker.get_picker()
+		wheel.picker_shape = ColorPicker.SHAPE_HSV_WHEEL
+		ThemeKit.style_color_picker(wheel)
+		picker.color_changed.connect(func(c: Color) -> void:
+			if i == 0: app.pixel.color = c
+			else: app.pixel.secondary_color = c
+			sync_paint_colors())
+		paint_colors.append(picker)
+	sync_paint_colors()
 
 	section("色板")
-	var palette := HFlowContainer.new()
-	palette.add_theme_constant_override("h_separation", 4)
-	palette.add_theme_constant_override("v_separation", 4)
-	app.inspector.add_child(palette)
-	for hex in app.doc.model.palette:
-		var swatch := Button.new()
-		swatch.custom_minimum_size = Vector2(24, 24)
-		swatch.focus_mode = Control.FOCUS_NONE
-		swatch.tooltip_text = "#" + hex
-		swatch.add_theme_stylebox_override("normal", ThemeKit.flat(Color(hex), 3))
-		swatch.add_theme_stylebox_override("hover", ThemeKit.flat(Color(hex), 3, ThemeKit.INK))
-		swatch.add_theme_stylebox_override("pressed", ThemeKit.flat(Color(hex), 3, ThemeKit.INK))
-		swatch.pressed.connect(func() -> void:
-			app.pixel.color = Color(hex)
-			render())
-		palette.add_child(swatch)
-	app.controls.action_row(app.inspector, "加入色板", "new", func() -> void:
-		app.edit("添加色板颜色", func() -> void:
-			var hex: String = app.pixel.color.to_html()
-			if not app.doc.model.palette.has(hex): app.doc.model.palette.append(hex))
-		render())
+	palette_panel.build(app.inspector)
 
 	rule()
 	section("图片操作")
@@ -566,19 +590,13 @@ func pixel_inspector(p: Dictionary) -> void:
 	crop.tooltip_text = "基础图片裁边会同步枢轴；逐帧图片请使用画布调整"
 	app.controls.action_row(app.inspector, "调整画布 / 重采样", "flip", app.resize_dialog)
 
-	rule()
-	section("当前颜色")
-	var swatch_row := HBoxContainer.new()
-	swatch_row.add_theme_constant_override("separation", 8)
-	app.inspector.add_child(swatch_row)
-	var chip := Panel.new()
-	chip.custom_minimum_size = Vector2(18, 18)
-	chip.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	chip.add_theme_stylebox_override("panel", ThemeKit.flat(app.pixel.color, 3, ThemeKit.LINE_2))
-	swatch_row.add_child(chip)
-	var hex_label = app.controls.label("#" + app.pixel.color.to_html().to_upper(), 12, ThemeKit.INK_2)
-	hex_label.custom_minimum_size.x = 0
-	swatch_row.add_child(hex_label)
+func sync_paint_colors() -> void:
+	if paint_colors.size() != 2: return
+	paint_colors[0].color = app.pixel.color
+	paint_colors[1].color = app.pixel.secondary_color
+
+func sync_brush_size() -> void:
+	if is_instance_valid(brush_size_field): brush_size_field.value = app.pixel.active_brush_size()
 
 func game_inspector() -> void:
 	rule()

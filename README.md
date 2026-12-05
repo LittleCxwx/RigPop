@@ -17,14 +17,13 @@ RigPop is an early-stage demo with a Simplified Chinese interface.
 
 ## Download
 
-**Public Windows demo (v0.1.3)** · [Download ZIP](https://github.com/LittleCxwx/RigPop/releases/download/v0.1.3/RigPop-0.1.3-win64.zip) · [Release notes and checksum](https://github.com/LittleCxwx/RigPop/releases/tag/v0.1.3) · [v0.1.3 user guide](https://github.com/LittleCxwx/RigPop/blob/v0.1.3/docs/user_guide.md)
+**Windows demo prerelease (v0.1.4)** · [Download ZIP](https://github.com/LittleCxwx/RigPop/releases/download/v0.1.4/RigPop-0.1.4-win64.zip) · [Release notes and checksum](https://github.com/LittleCxwx/RigPop/releases/tag/v0.1.4) · [v0.1.4 user guide](https://github.com/LittleCxwx/RigPop/blob/v0.1.4/docs/user_guide.md)
 
 Extract the entire ZIP into a writable folder and run `RigPop.exe` from the extracted folder.
 The portable build runs on Windows 10/11 x64 with a graphics driver that supports OpenGL 3.3.
 It does not require Godot or Python.
 
-**Development version (`main`).** The layered pixel canvas, mesh deformation keyframes, and
-pendulum physics simulator are available when you build from `main`. [Build instructions](docs/build_and_release.md)
+**Development version (`main`).** Build from `main` to try the latest source. [Build instructions](docs/build_and_release.md)
 
 ## Features on the main branch
 

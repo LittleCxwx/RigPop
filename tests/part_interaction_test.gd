@@ -65,7 +65,7 @@ func _run() -> void:
 	app.new_character("traveler")
 	await process_frame
 	await process_frame
-	var add_button := find_button("添加空白部件")
+	var add_button := find_button("新建图层")
 	expect(add_button != null, "left rail add button exists")
 	if "--add-first" in OS.get_cmdline_user_args():
 		print("CLICK ADD FIRST")
@@ -89,14 +89,19 @@ func _run() -> void:
 		await click_at(add_button.get_global_rect().get_center())
 		expect(app.doc.model.parts.size() == 8, "mouse adds part to existing character")
 	var added := Character.find_part(app.doc.model, app.selected)
-	expect(not added.is_empty() and added.parent == "head", "new part selected and attached to previous selection")
+	expect(not added.is_empty() and added.parent == "body", "new layer shares the selected layer's parent")
+	expect(added.get("z", 0) > Character.find_part(app.doc.model, "scarf").z, "new layer draws above higher siblings")
+	expect(added.get("name") == "新图层", "new artwork uses the layer name in the sidebar")
 	expect(find_item(app.selected) != null, "new part appears in hierarchy")
 	expect(str(app.tree.get_selected().get_metadata(0)) == app.selected, "added part selected in hierarchy")
-	var added_id: String = app.selected
-	print("CLICK ADD CHILD")
+	var added_item: TreeItem = app.tree.get_selected()
+	expect(added_item.get_parent().get_first_child() == added_item, "new layer appears first among visible siblings")
+	print("CLICK ADD SIBLING")
 	await click_at(add_button.get_global_rect().get_center())
 	expect(app.doc.model.parts.size() == 9, "repeated mouse add creates another part")
-	expect(Character.find_part(app.doc.model, app.selected).parent == added_id, "repeated add attaches to selected new part")
+	expect(Character.find_part(app.doc.model, app.selected).parent == "body", "repeated add stays at the same hierarchy level")
+	var newest: TreeItem = app.tree.get_selected()
+	expect(newest.get_next() != null and newest.get_next().get_metadata(0) == added.id, "repeated add puts the newest layer first")
 	expect(Character.validate(app.doc.model).is_empty(), "repeated add preserves valid hierarchy")
 	app.undo()
 	expect(app.doc.model.parts.size() == 8, "undo repeated add")
@@ -110,13 +115,17 @@ func _run() -> void:
 	print("CLICK ADD TO EMPTY")
 	await click_at(add_button.get_global_rect().get_center())
 	expect(app.doc.model.parts.size() == 1, "mouse adds first part to empty character")
+	app.select_part("")
+	await click_at(add_button.get_global_rect().get_center())
+	expect(Character.find_part(app.doc.model, app.selected).parent == ""
+		and app.tree.get_root().get_first_child() == app.tree.get_selected(), "adding with no selection creates the first top-level row")
 	expect(Character.validate(app.doc.model).is_empty(), "added parts leave valid character")
 	app.new_character("empty")
 	await process_frame
 	await process_frame
 	var empty_add: Button
 	for node in app.inspector.find_children("*", "Button", true, false):
-		if node.text == "添加部件": empty_add = node as Button
+		if node.text == "新建图层": empty_add = node as Button
 	expect(empty_add != null, "empty inspector add button exists")
 	if empty_add != null:
 		print("CLICK EMPTY INSPECTOR ADD")
