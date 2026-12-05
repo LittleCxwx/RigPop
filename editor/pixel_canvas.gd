@@ -35,6 +35,8 @@ var sampling_button := 0
 var stroke_ink := Color.TRANSPARENT
 var target_point := Vector2.INF
 var filter_point := Vector2.INF
+var stroke_pointer := Vector2.ZERO
+var stroke_mapping_lost := false
 var brush_angle := -0.72
 var pen_pressure := 1.0
 var pixel_perfect := false
@@ -485,7 +487,7 @@ func _gui_input(event: InputEvent) -> void:
 	elif event is InputEventMouseMotion and sampling_button:
 		sample_color(event.position)
 	elif event is InputEventMouseMotion and drawing and tool != "fill":
-		update_stroke(event)
+		update_stroke(event.position, event.shift_pressed, event.pressure)
 
 func begin_pointer(event: InputEventMouseButton) -> void:
 	if drawing or moving_selection or moving_layer or selection_shape.active or sampling_button or pan_button: return
@@ -538,6 +540,8 @@ func begin_pointer(event: InputEventMouseButton) -> void:
 	stroke_start = pos
 	straight_axis = -1
 	pen_pressure = 1.0
+	stroke_pointer = event.position
+	stroke_mapping_lost = false
 	filter_point = uv
 	target_point = uv
 	if tool == "fill": flood(pos)
@@ -553,6 +557,8 @@ func end_pointer(event: InputEventMouseButton) -> void:
 		pan_button = 0
 		accept_event()
 	elif event.button_index == paint_button:
+		if tool != "fill" and not event.position.is_equal_approx(stroke_pointer):
+			update_stroke(event.position, event.shift_pressed)
 		finish_stroke()
 		accept_event()
 	elif event.button_index == MOUSE_BUTTON_LEFT:
@@ -580,25 +586,46 @@ func sample_color(position: Vector2) -> void:
 func stop_sampling() -> void:
 	sampling_button = 0
 
-func update_stroke(event: InputEventMouseMotion) -> void:
-	var uv := screen_to_layer(event.position)
-	if not uv.is_finite() or not inside(Vector2i(uv.floor())):
-		last = Vector2i(-1, -1)
-		corner_points.clear()
-		set_process(false)
-		filter_point = Vector2.INF
-		return
-	if event.shift_pressed:
+func update_stroke(position: Vector2, constrain_axis: bool, pressure := 0.0) -> void:
+	var uv := screen_to_layer(position)
+	var reentered := stroke_mapping_lost and uv.is_finite()
+	if not uv.is_finite():
+		if stroke_mapping_lost: return
+		uv = mapped_stroke_edge(position)
+		stroke_mapping_lost = true
+	stroke_pointer = position
+	if constrain_axis:
 		var delta := uv.floor() - Vector2(stroke_start)
 		if straight_axis < 0 and not delta.is_zero_approx(): straight_axis = 0 if absf(delta.x) >= absf(delta.y) else 1
 		if straight_axis >= 0: uv[1 - straight_axis] = float(stroke_start[1 - straight_axis]) + 0.5
-	if event.pressure > 0.0: pen_pressure = event.pressure
+	if pressure > 0.0: pen_pressure = pressure
+	if reentered:
+		draw_to(Vector2i(target_point.floor()))
+		stroke_mapping_lost = false
+		corner_points.clear()
+		filter_point = uv
+		last = Vector2i(uv.floor())
+		if tool != "smudge":
+			paint_brush(last)
+			if changed: refresh()
 	target_point = uv
 	if smoothing > 0:
-		if not filter_point.is_finite(): filter_point = uv
 		set_process(true)
 	else:
 		draw_to(Vector2i(uv.floor()))
+
+func mapped_stroke_edge(outside: Vector2) -> Vector2:
+	# A deformed mesh has no texture coordinates outside its triangles.
+	var inside_point := stroke_pointer
+	var nearest_uv := target_point
+	for i in 12:
+		var middle := inside_point.lerp(outside, 0.5)
+		var uv := screen_to_layer(middle)
+		if uv.is_finite():
+			inside_point = middle
+			nearest_uv = uv
+		else: outside = middle
+	return nearest_uv
 
 func _process(delta: float) -> void:
 	filter_point = filter_point.lerp(target_point, 1.0 - exp(-delta / (0.018 * smoothing)))
@@ -609,21 +636,41 @@ func _process(delta: float) -> void:
 
 func draw_to(pos: Vector2i) -> void:
 	if pos == last: return
-	if not inside(last): last = pos
-	var travel := Vector2(pos - last)
-	if not travel.is_zero_approx(): brush_angle = travel.angle()
+	var from := Vector2(last)
+	last = pos
+	var travel := Vector2(pos) - from
+	var radius := floorf(active_brush_size() * 0.5) + 0.5
+	var interval := stroke_interval(from, travel, Rect2(Vector2.ZERO, Vector2(image.get_size()) - Vector2.ONE).grow(radius))
+	if interval.x > interval.y:
+		corner_points.clear()
+		return
+	brush_angle = travel.angle()
 	var span := maxf(absf(travel.x), absf(travel.y))
 	var stride := maxf(1.0, active_brush_size() * 0.17) if tool == "smudge" or brush_tip != "pixel" else 1.0
 	var steps := maxi(1, ceili(span / stride))
-	var previous := last
-	for step in range(1, steps + 1):
-		var point := Vector2i(Vector2(last).lerp(Vector2(pos), float(step) / steps).round())
+	var first := maxi(1, floori(interval.x * steps))
+	var final := mini(steps, ceili(interval.y * steps))
+	var previous := Vector2i((from + travel * (float(first - 1) / steps)).round())
+	for step in range(first, final + 1):
+		var point := Vector2i((from + travel * (float(step) / steps)).round())
 		if tool == "smudge":
 			smudge_between(previous, point)
 			previous = point
 		else: paint_brush(point)
-	last = pos
 	if changed: refresh()
+
+func stroke_interval(from: Vector2, travel: Vector2, bounds: Rect2) -> Vector2:
+	var interval := Vector2(0.0, 1.0)
+	for axis in 2:
+		if is_zero_approx(travel[axis]):
+			if from[axis] < bounds.position[axis] or from[axis] > bounds.end[axis]:
+				return Vector2(1.0, 0.0)
+			continue
+		var entry := (bounds.position[axis] - from[axis]) / travel[axis]
+		var exit := (bounds.end[axis] - from[axis]) / travel[axis]
+		interval.x = maxf(interval.x, minf(entry, exit))
+		interval.y = minf(interval.y, maxf(entry, exit))
+	return interval
 
 func finish_stroke() -> void:
 	if not drawing: return
@@ -685,7 +732,7 @@ func smudge_between(from: Vector2i, to: Vector2i) -> void:
 			changed = true
 
 func paint_pixel_perfect(pos: Vector2i) -> void:
-	if not contains_selection(pos):
+	if not inside(pos) or not contains_selection(pos):
 		corner_points.clear()
 		return
 	if not corner_points.is_empty() and corner_points[-1] == pos: return

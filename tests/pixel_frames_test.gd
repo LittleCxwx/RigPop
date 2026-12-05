@@ -209,6 +209,66 @@ func check_smudge() -> void:
 	expect(image_at("idle", 1).get_data() == original, "undo restores the original colors")
 	pixel.set_tool("pencil")
 
+func check_stabilized_canvas_edge() -> void:
+	app.new_character("empty")
+	app.add_part()
+	app.set_mode(1)
+	app.pixel_frame_edit = false
+	var pixel: Control = app.pixel
+	pixel.set_tool("pencil")
+	pixel.brush_tip = "pixel"
+	pixel.brush_size = 1
+	pixel.pixel_perfect = false
+	pixel.smoothing = 10
+	pixel.color = Color.BLACK
+	await process_frame
+	await process_frame
+	var canvas_origin: Vector2 = pixel.global_position + pixel.layer_to_screen(Vector2.ZERO)
+	var zoom: float = pixel.zoom
+	var from := canvas_origin + Vector2(3.5, 3.5) * zoom
+	var to := canvas_origin + Vector2(19.5, 3.5) * zoom
+	await drag_path(PackedVector2Array([from, to]))
+	var art := image_at("idle", 0)
+	var complete := true
+	for x in range(3, 16): complete = complete and art.get_pixel(x, 3) == Color.BLACK
+	expect(complete, "level 10 stabilizer finishes the stroke to the edge on quick exit and release")
+	app.undo()
+	expect(image_at("idle", 0).is_invisible(), "edge stroke undoes as one gesture")
+
+	var start := canvas_origin + Vector2(3.5, 5.5) * zoom
+	pointer_at(start, MOUSE_BUTTON_LEFT, true)
+	var move := InputEventMouseMotion.new()
+	move.button_mask = MOUSE_BUTTON_MASK_LEFT
+	var previous := start
+	for point in [Vector2(19.5, 5.5), Vector2(19.5, 11.5)]:
+		move.position = canvas_origin + point * zoom
+		move.global_position = move.position
+		move.relative = move.position - previous
+		root.push_input(move)
+		pixel._process(2.0)
+		previous = move.position
+	var end := canvas_origin + Vector2(12.5, 11.5) * zoom
+	pointer_at(end, MOUSE_BUTTON_LEFT, false)
+	await process_frame
+	art = image_at("idle", 0)
+	expect(art.get_pixel(15, 5) == Color.BLACK and art.get_pixel(15, 8).a == 0.0
+		and art.get_pixel(15, 11) == Color.BLACK and art.get_pixel(12, 11) == Color.BLACK,
+		"stabilized brush reentry paints from the edge without painting along it")
+
+	app.undo()
+	var part := Character.find_part(app.doc.model, app.selected)
+	part.mesh = ArtMesh.create(2, 2)
+	part.rotation = 12.0
+	app.update_canvas()
+	await process_frame
+	var start_on_mesh: Vector2 = pixel.global_position + pixel.layer_to_screen(Vector2(4.5, 8.5))
+	var edge_on_mesh: Vector2 = pixel.global_position + pixel.layer_to_screen(Vector2(15.5, 8.5))
+	var outside_mesh := edge_on_mesh + (edge_on_mesh - start_on_mesh) * 0.3
+	await drag_path(PackedVector2Array([start_on_mesh, outside_mesh]))
+	expect(image_at("idle", 0).get_pixel(15, 8) == Color.BLACK,
+		"stabilized brush finishes at the edge of a transformed mesh")
+	pixel.smoothing = 0
+
 func check_drawing_layers() -> void:
 	app.new_character("empty")
 	app.add_part()
@@ -834,6 +894,7 @@ func _run() -> void:
 	await check_adaptive_checker()
 	await check_drawing_layers()
 	await check_smudge()
+	await check_stabilized_canvas_edge()
 	await check_paint_inputs()
 	await check_create_character(output)
 	app.new_character("traveler")
