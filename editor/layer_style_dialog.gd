@@ -12,12 +12,18 @@ func setup(app: Control, part: Dictionary) -> void:
 	var shadow: Dictionary = style.get("shadow", {}).duplicate(true)
 	var preview := func() -> void:
 		style.shadow = shadow
-		if LayerStyle.active(style): part.appearance = style
+		if LayerStyle.active(style) or shadow.has("x") or shadow.has("y") or shadow.has("radius") or shadow.has("color"):
+			part.appearance = style
 		else: part.erase("appearance")
 		app.update_canvas(true)
 	var col := VBoxContainer.new()
 	col.add_theme_constant_override("separation", 8)
 	add_child(col)
+	var name_field := LineEdit.new()
+	name_field.custom_minimum_size.x = 158
+	name_field.text = str(part.name)
+	pair(app, col, "图层名称", name_field)
+	name_field.text_submitted.connect(func(_value: String) -> void: name_field.release_focus())
 	add_option(app, col, "混合模式", LayerStyle.BLENDS, str(style.get("blend", "normal")), func(key: String) -> void:
 		style.blend = key
 		preview.call())
@@ -31,10 +37,8 @@ func setup(app: Control, part: Dictionary) -> void:
 	var shadow_fields := VBoxContainer.new()
 	var enabled: CheckBox = app.controls.check_field(col, "投影", bool(shadow.get("enabled", false)), func(value: bool) -> void:
 		shadow.enabled = value
-		shadow_fields.visible = value
 		preview.call())
 	col.add_child(shadow_fields)
-	shadow_fields.visible = enabled.button_pressed
 	var x: SpinBox = app.controls.number_field(shadow_fields, "偏移 X / px", shadow.get("x", 3), -128, 128, 1,
 		func(value: float) -> void:
 			shadow.x = value
@@ -55,6 +59,12 @@ func setup(app: Control, part: Dictionary) -> void:
 	color.color_changed.connect(func(value: Color) -> void:
 		shadow.color = value.to_html()
 		preview.call())
+	var toggle_shadow := func(use_shadow: bool) -> void:
+		for field in [x, y, radius]: field.editable = use_shadow
+		color.disabled = not use_shadow
+		shadow_fields.modulate = Color.WHITE if use_shadow else Color(1, 1, 1, 0.5)
+	enabled.toggled.connect(toggle_shadow)
+	toggle_shadow.call(enabled.button_pressed)
 	for field in [opacity, x, y, radius]:
 		field.live_scrub = true
 	app.begin_change()
@@ -62,7 +72,11 @@ func setup(app: Control, part: Dictionary) -> void:
 		if visible: return
 		for field in [opacity, x, y, radius]:
 			field.apply()
-		app.commit_change("修改图层样式")
+		var new_name := name_field.text.strip_edges()
+		if not new_name.is_empty(): part.name = new_name
+		app.commit_change("修改图层属性")
+		app.rebuild_tree()
+		app.rebuild_inspector()
 		queue_free())
 
 func add_option(app: Control, parent: Node, label: String, entries: Dictionary, selected: String, change: Callable) -> void:

@@ -1,6 +1,7 @@
 extends RefCounted
 
 const Character = preload("res://core/character.gd")
+const GameSetup = preload("res://core/game_setup.gd")
 const Store = preload("res://services/project_store.gd")
 const DesktopIcon = preload("res://exporters/desktop_icon.gd")
 const RUNTIME_MANIFEST := "res://exporters/runtime_sources.json"
@@ -11,6 +12,28 @@ static func write(path: String, text: String) -> String:
 	if file == null: return "无法写入：" + path
 	file.store_string(text)
 	return ""
+
+static func character_scene(model: Dictionary, data_path: String) -> String:
+	var role := GameSetup.role(model)
+	var collision := GameSetup.collision_settings(model.game)
+	var polygon: bool = collision.shape == "polygon"
+	var disabled := str(role == "prop").to_lower()
+	var text := '[gd_scene load_steps=%d format=3]\n[ext_resource type="Script" path="res://addons/rigpop_runtime/runtime/game/controller.gd" id="1"]\n' % (2 if polygon else 3)
+	if collision.shape == "circle":
+		text += '[sub_resource type="CircleShape2D" id="shape"]\nradius = %s\n' % var_to_str(float(model.game.collision_radius))
+	elif collision.shape == "rectangle":
+		text += '[sub_resource type="RectangleShape2D" id="shape"]\nsize = %s\n' % var_to_str(GameSetup.collision_vector(collision.size))
+	var node_names := {"player": "RigPopPlayer", "npc": "RigPopNPC", "prop": "RigPopProp"}
+	text += '[node name="%s" type="CharacterBody2D" groups=["rigpop_%s"]]\nscript = ExtResource("1")\nenabled = %s\ncharacter_file = "res://%s"\n' % [node_names[role], role, str(role == "player").to_lower(), data_path]
+	text += '[node name="Collision" type="CollisionShape2D" parent="."]\n'
+	var offset := var_to_str(GameSetup.collision_vector(collision.offset))
+	if polygon:
+		text += 'disabled = true\n[node name="CollisionPolygon" type="CollisionPolygon2D" parent="."]\n'
+		text += 'polygon = %s\n' % var_to_str(GameSetup.polygon_points(collision.points))
+	else:
+		text += 'shape = SubResource("shape")\n'
+	text += 'disabled = %s\nposition = %s\n' % [disabled, offset]
+	return text
 
 static func export_package(doc: RefCounted, directory: String, target: String, icon: Image = null, companions: Array = []) -> Dictionary:
 	var errors := Character.validate(doc.model)
@@ -54,10 +77,11 @@ static func export_package(doc: RefCounted, directory: String, target: String, i
 			source = source.replace("res://core/", "res://addons/rigpop_runtime/core/").replace("res://services/", "res://addons/rigpop_runtime/services/").replace("res://runtime/", "res://addons/rigpop_runtime/runtime/")
 			error = write(staging.path_join("addons/rigpop_runtime/" + path), source)
 			if not error.is_empty(): return {"error": error, "path": staging}
-		error = write(staging.path_join(data_relative + "/character.tscn"), '[gd_scene load_steps=3 format=3]\n[ext_resource type="Script" path="res://addons/rigpop_runtime/runtime/game/controller.gd" id="1"]\n[sub_resource type="CircleShape2D" id="shape"]\nradius = %s\n[node name="RigPopCharacter" type="CharacterBody2D"]\nscript = ExtResource("1")\ncharacter_file = "res://%s"\n[node name="Collision" type="CollisionShape2D" parent="."]\nshape = SubResource("shape")\n' % [doc.model.game.collision_radius, character_relative])
+		var role := GameSetup.role(doc.model)
+		error = write(staging.path_join(data_relative + "/character.tscn"), character_scene(doc.model, character_relative))
 		if not error.is_empty(): return {"error": error, "path": staging}
 		# The generated preview extends the scene script without replacing user scenes later.
-		error = write(staging.path_join("preview.gd"), 'extends "res://addons/rigpop_runtime/runtime/game/world.gd"\nfunc _ready() -> void:\n\t$Character.load_character("res://%s")\n\tenabled = true\n' % character_relative)
+		error = write(staging.path_join("preview.gd"), 'extends "res://addons/rigpop_runtime/runtime/game/world.gd"\nfunc _ready() -> void:\n\t$Character.load_character("res://%s")\n\tfit_artwork()\n\tenabled = %s\n' % [character_relative, str(role == "player").to_lower()])
 		if not error.is_empty(): return {"error": error, "path": staging}
 		error = write(staging.path_join("preview.tscn"), '[gd_scene load_steps=3 format=3]\n[ext_resource type="PackedScene" path="res://addons/rigpop_runtime/runtime/game/world.tscn" id="1"]\n[ext_resource type="Script" path="res://preview.gd" id="2"]\n[node name="Preview" instance=ExtResource("1")]\nscript = ExtResource("2")\n')
 		if not error.is_empty(): return {"error": error, "path": staging}
@@ -85,11 +109,12 @@ static func export_package(doc: RefCounted, directory: String, target: String, i
 		"limitations": ["No combat ability handlers", "No PSD parser", "No Live2D model import"],
 		"required_modules": ["rigpop.shared.v1"], "runtime_sources": Array(runtime_sources)}
 	if target == "桌宠": manifest.characters = roster
+	if target == "Godot": manifest.actor_role = GameSetup.role(doc.model)
 	error = write(staging.path_join("manifest.json"), JSON.stringify(manifest, "\t"))
 	if not error.is_empty(): return {"error": error, "path": staging}
 	var readme := "# " + str(doc.model.name) + "\n\nRigPop %s / runtime API 1 / Godot 4.7.2\n\n" % application_version
 	if target == "Godot":
-		readme += "打开 project.godot 运行试演。manifest.json 的 entry_scene 是可实例化入口。\n\n合入现有项目时，只需复制 addons/rigpop_runtime/ 与 characters/ 至目标根目录，保持相对结构。共用运行目录只安装一次；重复导入前检查 manifest 中的 API 版本。将 characters/<角色ID>/character.tscn 拖入地图，地图摆放与角色创作数据独立。根目录 preview.* 与 project.godot 只供独立演示，不需要复制或覆盖用户场景。\n\n运行节点提供 configure(model, textures)、load_character(path)、execute(action_id)、clear_input()。移动由键鼠绑定执行，叠加动作只覆盖其定义的部件轨道。可用动作见 manifest.json。\n"
+		readme += "打开 project.godot 运行试演。manifest.json 的 entry_scene 是可实例化入口。\n\n合入现有项目时复制 addons/rigpop_runtime/ 与 characters/ 至目标根目录，保持相对结构。共用运行目录只安装一次；重复导入前检查 manifest 中的 API 版本。\n\n游戏身份见 actor_role。只有 player 接受本地玩家输入。NPC 和场景物件可由游戏脚本调用 execute(action_id) 播放动作和已配置的轨迹。可用动作见 manifest.json。\n"
 	elif target == "桌宠":
 		readme += "双击 RigPopPet.exe，需保留同目录 RigPopPet.pck、rigpop_windows.dll、platform/ 与 character/。桌宠不占 Windows 主任务栏按钮。\n\n- 桌宠模式：按住 WASD 约 0.2 秒移动角色，短按可以正常打字。前台应用照常接收按键。左键拖动，右键点按开菜单，按住右键向上放大、向下缩小，可在 1～8 倍之间连续调节。\n- 聚焦模式：桌宠获得键盘焦点，WASD 立即移动角色，按 Esc 返回桌宠模式。点回桌宠可重新获得焦点。\n- 固定模式：锁住角色位置和倍率，鼠标可穿过角色。点击屏幕左下角的紫色 R 猫头打开菜单，切换模式、隐藏或恢复桌宠。\n"
 		readme += "\n一次性动作完整播放后恢复当前状态，期间的桌宠按键不会排队。持续状态在按下配置的切换键时切换。状态姿势、移动限制和专属动作可在 RigPop 编辑器的「桌宠试演 → 状态与动作」中设置。\n"

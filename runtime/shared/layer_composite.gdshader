@@ -77,9 +77,13 @@ vec3 blend_colors(vec3 b, vec3 s) {
 	return s;
 }
 
+uniform bool has_mask = false;
+uniform sampler2D layer_mask : filter_nearest, repeat_disable;
+
 void fragment() {
 	vec4 source = texture(TEXTURE, UV);
 	float alpha = source.a * opacity;
+	if (has_mask) { alpha *= texture(layer_mask, UV).r; }
 	if (alpha <= 0.0) { discard; }
 	vec3 s = source.rgb;
 	if (adjustment == 1) { s = vec3(luminance(s)); }

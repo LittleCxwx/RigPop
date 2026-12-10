@@ -332,16 +332,18 @@ func check_drawing_layers() -> void:
 	await process_frame
 	var rename: ConfirmationDialog
 	for child in app.get_children():
-		if child is ConfirmationDialog and child.title == "重命名图层": rename = child
-	expect(rename != null and rename.visible, "double-clicking the layer row opens Rename")
+		if child is ConfirmationDialog and child.title.begins_with("图层样式"): rename = child
+	expect(rename != null and rename.visible, "double-clicking the layer row opens name and style settings")
 	if rename != null:
 		var field: LineEdit = rename.find_children("*", "LineEdit", true, false)[0]
 		field.text = "道具"
-		rename.get_ok_button().pressed.emit()
+		field.text_changed.emit(field.text)
+		rename.hide()
 		await process_frame
 	expect(Character.find_part(app.doc.model, layer_id).name == "道具", "left panel renames the layer")
 
 	var lower := Character.find_part(app.doc.model, root_id)
+	app.move_layer(layer_id, root_id, true)
 	app.doc.images[lower.asset].fill(Color("8040c0"))
 	app.doc.images[asset].fill(Color("80c080"))
 	app.doc.refresh_textures()
@@ -486,6 +488,7 @@ func check_layered_board(output: String) -> void:
 	var back_id: String = app.selected
 	app.add_part()
 	var front_id: String = app.selected
+	app.move_layer(front_id, back_id, true)
 	var back := Character.find_part(app.doc.model, back_id)
 	var front := Character.find_part(app.doc.model, front_id)
 	back.position = [0, 0]
@@ -543,6 +546,139 @@ func image_at(action_id: String, frame: int) -> Image:
 	var part: Dictionary = app.doc.model.parts[0]
 	var pose := Character.pose(Character.find_action(app.doc.model, action_id), part.id, frame)
 	return app.doc.images[str(pose.get("asset", part.asset))] as Image
+
+func check_shapes_and_mask(output: String) -> void:
+	app.new_character("empty", "Shapes", Vector2i(128, 96))
+	var original := Character.find_part(app.doc.model, app.selected)
+	app.add_part()
+	var id: String = app.selected
+	var part := Character.find_part(app.doc.model, id)
+	var art: Image = app.doc.images[part.asset]
+	expect(original.name == "图层 1" and part.name == "图层 2" and art.get_size() == Vector2i(128, 96)
+		and Character.vec(original.position).is_equal_approx(Character.vec(part.position))
+		and Character.vec(original.pivot).is_equal_approx(Character.vec(part.pivot)) and part.z < original.z,
+		"new blank canvas layers inherit its dimensions and placement")
+	app.pixel_frame_edit = false
+	app.pixel.color = Color.RED
+	app.pixel.set_tool("shape")
+	app.pixel.shape_kind = 0
+	app.pixel.shape_width = 2
+	await process_frame
+	var pixel: Control = app.pixel
+	var start: Vector2 = pixel.global_position + pixel.layer_to_screen(Vector2(20.5, 20.5))
+	var end: Vector2 = pixel.global_position + pixel.layer_to_screen(Vector2(32.5, 32.5))
+	await drag_path(PackedVector2Array([start, end]))
+	expect(art.get_pixel(21, 25) == Color.RED and art.get_pixel(22, 25).a == 0.0, "a two-pixel rectangular outline has a transparent center")
+	app.pixel.shape_kind = 3
+	await drag_path(PackedVector2Array([start, end]))
+	expect(art.get_pixel(26, 26) == Color.RED and art.get_pixel(19, 19).a == 0.0, "filled ellipse paints inside its boundary")
+	app.edit_layer_mask(id)
+	app.pixel.brush_size = 1
+	app.pixel.brush_tip = "pixel_circle"
+	app.pixel.mask_primary = Color.BLACK
+	await process_frame
+	await stroke(Vector2i(26, 26), Color.YELLOW)
+	var mask: Image = app.doc.images[part.mask]
+	expect(mask.get_pixel(26, 26) == Color.BLACK and art.get_pixel(26, 26) == Color.RED,
+		"painting the mask hides artwork without editing its color")
+	var folder := output.path_join("mask-project")
+	expect(app.doc.save_to(folder).is_empty(), "masked project saves")
+	var opened := Store.new()
+	expect(opened.open_file(folder.path_join("character.rigpop.json")).is_empty(), "masked project reopens")
+	var layer := Character.find_part(opened.model, id)
+	expect(opened.images[layer.mask].get_pixel(26, 26) == Color.BLACK, "mask PNG follows the layer after reopening")
+	var package := Exporter.export_package(opened, output, "Godot")
+	var packaged := Store.new()
+	var package_file: String = package.path.path_join("characters/%s/character.rigpop.json" % opened.model.id)
+	var package_error := packaged.open_file(package_file) if package.error.is_empty() else str(package.error)
+	var packaged_mask: Image = packaged.images.get(Character.find_part(packaged.model, id).get("mask", ""))
+	expect(package_error.is_empty() and packaged_mask != null and packaged_mask.get_pixel(26, 26) == Color.BLACK,
+		"Godot package carries the remapped mask PNG")
+	app.pixel.brush_tip = "pixel"
+	app.pixel_frame_edit = true
+
+
+func check_reference_and_lock(output: String) -> void:
+	app.new_character("empty", "Reference", Vector2i(64, 64))
+	var id: String = app.selected
+	var layer := Character.find_part(app.doc.model, id)
+	var art: Image = app.doc.images[layer.asset]
+	art.set_pixel(24, 30, Color.RED)
+	app.doc.refresh_textures()
+	app.update_canvas()
+	var source := Image.create_empty(2048, 1024, false, Image.FORMAT_RGBA8)
+	source.fill(Color("2080c0"))
+	source.set_pixel(1234, 537, Color.YELLOW)
+	var source_path := output.path_join("reference-source.png")
+	source.save_png(source_path)
+	app.file_purpose = "reference"
+	app.file_selected(source_path)
+	await process_frame
+	var reference_id: String = app.references.selected
+	var reference: Dictionary = app.references.find(reference_id)
+	expect(not reference.is_empty() and reference.width == 64.0 and app.doc.model.parts.size() == 1,
+		"import fits the 2K reference to the 64 pixel drawing without creating a part")
+	if reference.is_empty(): return
+	var row: TreeItem = app.tree.get_root().get_first_child().get_next()
+	expect(row.get_metadata(0) == reference_id and row.get_meta("reference") and row.get_icon(0) != null,
+		"reference has a distinct row below the artwork")
+	var pixel: Control = app.pixel
+	var bounds: Rect2 = pixel.reference_rect(reference)
+	var start: Vector2 = pixel.global_position + bounds.get_center()
+	var offset: Vector2 = Vector2(3.5, 2.5) * pixel.zoom
+	var original_position := Character.vec(reference.position)
+	await drag_path(PackedVector2Array([start, start + offset]))
+	expect(Character.vec(reference.position).is_equal_approx(original_position + Vector2(3.5, 2.5)),
+		"reference moves in board coordinates without snapping to pixels")
+	bounds = pixel.reference_rect(reference)
+	start = pixel.global_position + bounds.end
+	await drag_path(PackedVector2Array([start, start + bounds.size * 0.25]))
+	expect(is_equal_approx(reference.width, 80.0) and art.get_size() == Vector2i(64, 64),
+		"corner handle scales reference independently of the canvas")
+	app.undo()
+	reference = app.references.find(reference_id)
+	expect(is_equal_approx(reference.width, 64.0), "reference resize is one undo step")
+	app.select_part(id)
+	await process_frame
+	if DisplayServer.get_name() != "headless":
+		await RenderingServer.frame_post_draw
+		var view := root.get_texture().get_image()
+		var at: Vector2 = pixel.global_position + pixel.layer_to_screen(Vector2(24.5, 30.5))
+		var nearby: Vector2 = pixel.global_position + pixel.layer_to_screen(Vector2(25.5, 30.5))
+		var background := view.get_pixelv(Vector2i(nearby))
+		expect(view.get_pixelv(Vector2i(at)).is_equal_approx(Color.RED) and background.b > background.r + 0.2,
+			"rendered reference is visible through transparent pixels and underneath opaque artwork")
+	var part_row: TreeItem = app.tree.get_selected()
+	app.tree.button_clicked.emit(part_row, 0, 2, MOUSE_BUTTON_LEFT)
+	await process_frame
+	await process_frame
+	layer = Character.find_part(app.doc.model, id)
+	var fingerprint: String = app.doc.fingerprint()
+	app.insert_key()
+	app.remove_key()
+	app.drag_paint_layer(Vector2(2, 0))
+	app.edit_layer_mask(id)
+	app.delete_part()
+	expect(layer.locked and app.pixel.image == null and app.doc.fingerprint() == fingerprint,
+		"locking blocks painting, dragging, keyframe edits, masks and deletion")
+	var folder := output.path_join("reference-project")
+	var opened := Store.new()
+	expect(app.doc.save_to(folder).is_empty() and opened.open_file(folder.path_join("character.rigpop.json")).is_empty(),
+		"reference project saves and reopens")
+	var saved: Dictionary = opened.model.references[0]
+	var texture: Texture2D = opened.reference_art[saved.asset].texture
+	expect(texture.get_size() == Vector2(2048, 1024) and texture.get_image().get_pixel(1234, 537) == Color.YELLOW
+		and is_equal_approx(saved.opacity, 0.65) and Character.find_part(opened.model, id).locked,
+		"reference pixels, opacity and layer lock survive reopening")
+	var package := Exporter.export_package(opened, output, "Godot")
+	var runtime := Store.new()
+	var entry := "characters/%s/character.rigpop.json" % opened.model.id
+	expect(package.error.is_empty() and runtime.open_file(package.path.path_join(entry)).is_empty()
+		and runtime.reference_art.is_empty() and not runtime.model.has("references")
+		and DirAccess.get_files_at(package.path.path_join(entry.get_base_dir()).path_join("assets")).size() == 1,
+		"Godot package includes only character artwork")
+	app.toggle_layer_lock(id)
+	expect(app.pixel.image != null, "unlock restores painting")
 
 func check_board_background(output: String) -> void:
 	var original_root: String = app.data_root
@@ -837,7 +973,7 @@ func _run() -> void:
 	expect(app.stage.bounds == bounds, "frame changes keep stable camera bounds")
 	app.seek(3)
 	for node in app.inspector.find_children("*", "Button", true, false):
-		if node.text == "裁去透明边缘": expect(node.disabled, "frame mode guards shared pivot crop operation")
+		if node.text == "裁去透明边缘": expect(not node.disabled, "frame mode can crop its independent artwork")
 	app.resize_dialog()
 	var resize: ConfirmationDialog
 	for node in app.get_children():
@@ -889,6 +1025,7 @@ func _run() -> void:
 	var package := Exporter.export_package(app.doc, output, "Godot")
 	expect(package.error.is_empty(), "different frame artwork exports to Godot package")
 	await check_layered_board(output)
+	await check_shapes_and_mask(output)
 	await check_palette_and_corner(output)
 	await check_board_background(output)
 	await check_adaptive_checker()
@@ -925,7 +1062,116 @@ func _run() -> void:
 			root.get_texture().get_image().save_png("res://tests/output/color-picker-%dx%d.png" % [resolution.x, resolution.y])
 		panel.hide()
 		await process_frame
+	root.size = Vector2i(1280, 800)
+	await check_reference_and_lock(output)
+	await check_free_transform_and_symmetry()
 	print("RESULT: %d passed, %d failed" % [passed, failures.size()])
 	app.queue_free()
 	await process_frame
 	quit(0 if failures.is_empty() else 1)
+
+func check_free_transform_and_symmetry() -> void:
+	app.new_character("empty", "Transform", Vector2i(64, 64))
+	var id: String = app.selected
+	var layer := Character.find_part(app.doc.model, id)
+	var art: Image = app.doc.images[layer.asset]
+	art.fill_rect(Rect2i(10, 12, 4, 4), Color.RED)
+	art.fill_rect(Rect2i(14, 12, 4, 4), Color.YELLOW)
+	art.set_pixel(40, 40, Color.BLUE)
+	app.doc.refresh_textures()
+	app.update_canvas()
+	await process_frame
+	await process_frame
+	var pixel: Control = app.pixel
+	var layer_row: TreeItem = app.tree.get_selected()
+	var row: Rect2 = app.tree.get_item_area_rect(layer_row)
+	var ctrl_click := InputEventMouseButton.new()
+	ctrl_click.button_index = MOUSE_BUTTON_LEFT
+	ctrl_click.ctrl_pressed = true
+	ctrl_click.pressed = true
+	ctrl_click.position = app.tree.global_position + Vector2(50, row.get_center().y)
+	ctrl_click.global_position = ctrl_click.position
+	root.push_input(ctrl_click)
+	ctrl_click.pressed = false
+	root.push_input(ctrl_click)
+	await process_frame
+	expect(pixel.selection_mask != null and pixel.contains_selection(Vector2i(10, 12)) and not pixel.contains_selection(Vector2i(18, 12)),
+		"Ctrl-click on a layer selects alpha pixels and excludes transparency")
+	var mask: Image = pixel.empty_selection()
+	mask.fill_rect(Rect2i(10, 12, 8, 4), Color.WHITE)
+	pixel.set_selection(mask)
+	var key := InputEventKey.new()
+	key.keycode = KEY_T
+	key.ctrl_pressed = true
+	key.alt_pressed = true
+	key.pressed = true
+	root.push_input(key)
+	await process_frame
+	expect(pixel.free_transform != null, "Ctrl+Alt+T activates free transform")
+	if pixel.free_transform == null: return
+	pixel.flip_transform(0)
+	expect(art.get_pixel(10, 12) == Color.RED, "transform preview preserves stored pixels until applied")
+	key_press(KEY_ENTER)
+	await process_frame
+	art = app.doc.images[layer.asset]
+	expect(art.get_pixel(10, 12) == Color.YELLOW and art.get_pixel(17, 12) == Color.RED and art.get_pixel(40, 40) == Color.BLUE,
+		"horizontal transform flips selected pixels and preserves unrelated content")
+	app.undo()
+	pixel.clear_selection()
+	await process_frame
+	var button: Button
+	for node in app.pixel_tools.get_children():
+		if node is Button and node.tooltip_text.begins_with("自由变换"): button = node
+	expect(button != null, "free transform has a visible tool button")
+	if button == null: return
+	await click_at(button.get_global_rect().get_center())
+	expect(pixel.free_transform != null and pixel.free_transform.bounds == Rect2i(10, 12, 31, 29),
+		"toolbar transform uses the entire layer contents when there is no selection")
+	if pixel.free_transform == null: return
+	var corners: PackedVector2Array = pixel.transform_view() * pixel.free_transform.corners()
+	var at: Vector2 = pixel.transform_handle(0, corners)
+	var middle := (corners[0] + corners[2]) * 0.5
+	await drag_path(PackedVector2Array([pixel.global_position + at, pixel.global_position + middle + (at - middle).rotated(PI / 2)]))
+	expect(is_equal_approx(pixel.free_transform.rotation, PI / 2), "outside corner handle rotates the contents")
+	key_press(KEY_ESCAPE)
+	await process_frame
+	expect(pixel.free_transform == null and app.doc.images[layer.asset].get_pixel(10, 12) == Color.RED, "Escape cancels a transform")
+	app.start_pixel_transform()
+	corners = pixel.transform_view() * pixel.free_transform.corners()
+	at = pixel.global_position + corners[2]
+	var destination: Vector2 = at + Vector2(20, 4) * pixel.zoom
+	await drag_path(PackedVector2Array([at, destination]))
+	expect(pixel.free_transform.size_factor.x > 1.4, "corner expands the entire layer's contents")
+	pixel.apply_transform()
+	app.undo()
+	app.pixel_frame_edit = true
+	var before: Vector2 = pixel.layer_to_screen(Vector2(10, 12))
+	app.crop_image()
+	layer = Character.find_part(app.doc.model, id)
+	expect(pixel.image.get_size() == Vector2i(31, 29) and pixel.layer_to_screen(Vector2.ZERO).is_equal_approx(before)
+		and app.doc.images[layer.asset].get_size() == Vector2i(64, 64), "frame crop shrinks the actual image and preserves base art and placement")
+	app.seek(1)
+	expect(pixel.image.get_size() == Vector2i(64, 64), "independent crop leaves following exposure intact")
+	app.new_character("empty", "Symmetry", Vector2i(32, 32))
+	pixel.set_tool("pencil")
+	pixel.brush_size = 1
+	pixel.symmetry_enabled = true
+	pixel.symmetry_axes = 3
+	pixel.symmetry_angle = 90.0
+	pixel.symmetry_radius = 8.0
+	await process_frame
+	var mirrored: Array = pixel.symmetry_pixels(Vector2i(11, 15))
+	await stroke(Vector2i(11, 15), Color.RED)
+	expect(mirrored.size() == 6 and mirrored.all(func(point: Vector2i) -> bool: return pixel.image.get_pixelv(point) == Color.RED),
+		"three axes mirror a stroke to six distinct positions")
+	await stroke(Vector2i(3, 3), Color.BLUE)
+	expect(pixel.image.get_pixel(3, 3) == Color.BLUE and pixel.image.get_pixel(28, 3).a == 0.0,
+		"radius leaves strokes outside the symmetry region unchanged")
+	pixel.symmetry_enabled = false
+	pixel.color = Color.GREEN
+	at = pixel.global_position + pixel.layer_to_screen(Vector2(3.5, 3.5))
+	pointer_at(at, MOUSE_BUTTON_LEFT, true, true)
+	expect(pixel.sampling_before == Color.GREEN and pixel.color == Color.BLUE and pixel.sampling_point.is_finite()
+		and pixel.cursor_icon == "picker", "pick gesture keeps old and sampled colors for the ring")
+	pointer_at(at, MOUSE_BUTTON_LEFT, false, true)
+	expect(not pixel.sampling_point.is_finite(), "pick gesture removes the ring on release")

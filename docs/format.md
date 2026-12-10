@@ -1,6 +1,6 @@
 # 工程与运行契约 v1
 
-应用版本 `0.1.1`，工程格式 `1`，包格式 `1`，运行 API `1`。Godot 基线 `4.7.2`。
+当前演示版 `0.1.5`，工程格式 `1`，包格式 `1`，运行 API `1`。Godot 基线 `4.7.2`。
 
 可编辑目录以 `character.rigpop.json` 为入口，以同目录 `assets/*.png` 为素材。所有素材路径
 均为安全相对路径，拒绝绝对路径、父目录穿越与脚本资源；外部图片导入后复制像素数据。
@@ -9,9 +9,10 @@
 | --- | --- |
 | `id`, `name` | 稳定 ASCII 标识与可编辑显示名称 |
 | `parts` | 部件与关节数组：ID、父 ID、绑定位置、角度、枢轴、独立 z、可见性与素材 |
+| `references` | 可选画板参考图，保存原始素材路径、绘制位置、显示宽度、不透明度及可见性 |
 | `actions` | 稳定 ID、名称、帧数、FPS、循环、叠加、优先级、冲突规则、移动锁定与关键帧 |
 | `bindings` | 按键名、手势与命令；运行实例持有按住、长按和双击计时状态 |
-| `game` | 移动速度与碰撞半径，不含地图放置状态 |
+| `game` | 游戏身份、输入预设、默认动作、采样方式、移动速度与碰撞半径 |
 | `desktop` | 像素倍率、初始置顶与漫游，不含当前屏幕位置 |
 | `palette` | RGB/RGBA 十六进制色板 |
 | `modules` | 按模块 ID 分区的扩展配置，未知字段原样保留 |
@@ -21,6 +22,9 @@
 `[x, y]`。帧偏移叠加到基础网格的 `mesh.offsets`，然后应用物理弯曲和胶水。缺失的顶点偏移
 视为零，旧工程无需迁移。动作的 `interpolation` 决定位置、角度和网格偏移采用保持、线性或缓动。
 图片和显隐按关键帧切换。父子变换与 z 排序独立。
+`parts[].mask` 可保存一张同目录 `assets/` 下的灰度 PNG。红色通道代表显示权重，0 为隐藏，1 为显示。
+蒙版沿素材 UV 应用到该层各帧及其投影，基础图片像素保留。
+`parts[].locked` 是可选的创作状态，缺省为 `false`。参考图的 `position` 以画板坐标表示左上角，`width` 是显示宽度，高度由源图比例求得。可编辑工程保留参考图和锁定状态，运行包排除这两类编辑数据。
 `parts[].kind` 可选，默认 `part`；`joint` 表示透明关节节点。关节保留相同变换和父子契约，
 使用 1×1 透明 PNG，运行时通过普通层级传播 FK 变换，不依赖编辑器或 Godot Skeleton2D。
 重设父节点保留绑定姿势世界变换；已有动画偏移仍相对于新的父节点求值，不自动重烘焙动画。
@@ -54,12 +58,23 @@
 模型中不存试演状态。未知模块只保留配置，目标能力必须由实际处理器执行。
 
 `game.visual_scale` 可选，范围 0.1～8，缺省为 2；只缩放游戏中显示的角色，不修改碰撞体。
+`game.collision` 可选。`shape` 为 `circle`、`rectangle` 或 `polygon`，`offset` 为相对于角色根节点的 `[x, y]`。
+圆形使用 `game.collision_radius`，矩形使用 `size: [宽, 高]`，多边形使用 `points: [[x, y], ...]`。
+多边形顶点相对于碰撞偏移，按边线顺序排列，支持简单凹多边形。未设置的旧工程沿用原有圆形和半径。
+`game.role` 可为 `player`、`npc`、`prop`，缺省为 `prop`。只有 `player` 使用 `game.input_preset`，
+可选 `wasd`、`arrows`、`custom` 或 `none`。`game.autoplay` 指定默认播放的动作 ID，缺省按 `idle` 或首个动作处理。
+`game.sampling` 可为 `art`、`nearest` 或 `linear`。试演地图与镜头倍率属于编辑器的试演状态。
 `modules["rigpop.art"].texture_filter` 为 `linear` 时对插画使用平滑采样，其他值及缺省为
 `nearest`，保留像素素材的清晰边缘。来源、作者、许可证与完整立绘动画说明也可保存在该模块。
+
+`actions[].game_motion` 可含 `enabled`、平面位移 `x` 与 `y`、视觉跳高 `height`、行进时长占比 `time`、
+坐标方向 `heading`（`world`、`facing`、`input`）和速度曲线 `curve`（`linear`、`smooth`、`out`）。
+轨迹随触发动作求值，平面位移走游戏碰撞，跳高仅移动渲染。角色朝向与输入方向在触发时采样。
 
 Godot 包包含 `addons/rigpop_runtime/` 中的源码与 `characters/<ID>/` 中的数据/入口场景。
 无全局类或自动加载单例，共用目录按运行 API 版本复用。入口的 `character_file` 为可导出的场景属性。
 地图实例的位置、队伍与用户脚本应保留在地图自己的节点或场景中。
+导出包 `manifest.actor_role` 使用相同的身份值，入口节点带有 `rigpop_<身份>` 分组。NPC 和场景物件可以由宿主脚本调用 `execute(action_id)`。
 
 Windows 桌宠使用预构建宿主与外部 JSON/PNG，不包含编辑 UI、PSD 解析器或游戏控制器。
 用户导出无需调用 Godot 编辑器。`RigPopPet.exe` 与 `.pck` 必须保留配套文件名。

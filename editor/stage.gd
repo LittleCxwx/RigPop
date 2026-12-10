@@ -202,6 +202,7 @@ func draw_rotation_handles() -> void:
 	mesh_overlay.draw_circle(center, 2.0, ThemeKit.PAPER)
 
 func start_rotation(position: Vector2) -> bool:
+	if layer_locked(selected): return false
 	var handle := rotation_layout()
 	if handle.is_empty(): return false
 	var distance := position.distance_to(handle.center)
@@ -396,6 +397,7 @@ func draw_section_handles(part: Dictionary, layout: Dictionary, coverage: Dictio
 		elif i == section_index: mesh_overlay.draw_arc(center, 8.0, 0.0, TAU, 24, color, 1.2, true)
 
 func start_section_drag(position: Vector2, axis_tool: bool) -> bool:
+	if layer_locked(selected): return false
 	var part := Character.find_part(view.model, selected)
 	var layout := section_layout(part)
 	if layout.is_empty(): return false
@@ -485,6 +487,7 @@ func draw_path_points(layout: Dictionary) -> void:
 		mesh_overlay.draw_circle(points[i], 3.4, color, true, -1.0, true)
 
 func start_path_edit(position: Vector2, add_point: bool, remove_point: bool = false) -> void:
+	if layer_locked(selected): return
 	var part := Character.find_part(view.model, selected)
 	var layout := section_layout(part)
 	if layout.is_empty() or not layout.profile.has("path"): return
@@ -552,6 +555,7 @@ func brush_glue(position: Vector2, erase: bool) -> void:
 		glue_last = point
 
 func start_glue(position: Vector2, erase: bool) -> bool:
+	if layer_locked(selected): return false
 	var part := Character.find_part(view.model, selected)
 	if not part.has("mesh") or part.mesh.pins.is_empty(): return false
 	glue_stroke_points = mesh_screen_points(part)
@@ -608,6 +612,7 @@ func mesh_vertex_at(part: Dictionary, point: Vector2) -> int:
 	return closest
 
 func start_mesh_drag(point: Vector2) -> bool:
+	if layer_locked(selected): return false
 	var part := Character.find_part(view.model, selected)
 	var closest := mesh_vertex_at(part, point)
 	if closest < 0: return false
@@ -628,6 +633,7 @@ func select_vertex(index: int) -> void:
 	mesh_overlay.queue_redraw()
 
 func add_vertex_at(point: Vector2) -> bool:
+	if layer_locked(selected): return false
 	var part := Character.find_part(view.model, selected)
 	var coverage := selected_coverage(part)
 	if coverage.is_empty(): return false
@@ -843,6 +849,9 @@ func _draw() -> void:
 				var cross := axis.orthogonal() * 7
 				draw_line(edge - cross, edge + cross, ThemeKit.SIGNAL, 1.0, true)
 
+func layer_locked(id: String) -> bool:
+	return bool(Character.find_part(view.model, id).get("locked", false))
+
 func _input(event: InputEvent) -> void:
 	if not event is InputEventKey: return
 	if event.keycode == KEY_SPACE and not event.pressed: space_down = false
@@ -866,9 +875,9 @@ func _input(event: InputEvent) -> void:
 		elif event.keycode == KEY_ESCAPE and selection_shape.active:
 			selection_shape.clear()
 			queue_redraw()
-		elif event.keycode == KEY_DELETE and mesh_mode and not glue_tool and not sections_mode and selected_vertex() >= 0:
+		elif event.keycode == KEY_DELETE and mesh_mode and not glue_tool and not sections_mode and selected_vertex() >= 0 and not layer_locked(selected):
 			vertex_deleted.emit(selected, selected_vertex())
-		elif event.keycode == KEY_F and mesh_mode and not glue_tool and not sections_mode and selected_vertex() >= 0:
+		elif event.keycode == KEY_F and mesh_mode and not glue_tool and not sections_mode and selected_vertex() >= 0 and not layer_locked(selected):
 			vertex_fixed.emit(selected, selected_vertex())
 		else: return
 		get_viewport().set_input_as_handled()
@@ -907,6 +916,7 @@ func _gui_input(event: InputEvent) -> void:
 			start_path_edit(event.position, false, true)
 			accept_event()
 		elif event.button_index == MOUSE_BUTTON_RIGHT and event.pressed and mesh_mode and not sections_mode:
+			if layer_locked(selected): return
 			var part := Character.find_part(view.model, selected)
 			var index := mesh_vertex_at(part, event.position)
 			if index >= 0 and not part.mesh.target.is_empty():
@@ -966,6 +976,7 @@ func _gui_input(event: InputEvent) -> void:
 					hit = selected
 				if not hit.is_empty():
 					if not selected_ids.has(hit) or event.alt_pressed: part_selected.emit(hit)
+					if layer_locked(hit): return
 					dragging = true
 					drag_origin = event.position
 					last_offset = Vector2.ZERO

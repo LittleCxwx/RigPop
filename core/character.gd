@@ -3,6 +3,7 @@ extends RefCounted
 const Glue = preload("res://core/accessory_glue.gd")
 const ArtMesh = preload("res://core/art_mesh.gd")
 const LayerStyle = preload("res://core/layer_style.gd")
+const GameSetup = preload("res://core/game_setup.gd")
 
 const FORMAT_VERSION := 1
 const API_VERSION := 1
@@ -300,9 +301,13 @@ static func validate(model: Dictionary) -> PackedStringArray:
 		errors.append("桌宠配置参数无效")
 	if numeric(model.game.get("speed")) and (float(model.game.speed) < 0 or float(model.game.speed) > 4096): errors.append("移动速度超出范围")
 	if numeric(model.game.get("collision_radius")) and (float(model.game.collision_radius) < 1 or float(model.game.collision_radius) > 256): errors.append("碰撞半径超出范围")
+	if model.game.has("collision") and not valid_game_collision(model.game.collision): errors.append("游戏碰撞体设置无效")
 	if model.game.has("visual_scale"):
 		if not numeric(model.game.visual_scale): errors.append("游戏显示倍率无效")
 		elif float(model.game.visual_scale) < 0.1 or float(model.game.visual_scale) > 8: errors.append("游戏显示倍率超出范围")
+	for entry in [["role", GameSetup.ROLES], ["input_preset", GameSetup.INPUTS], ["sampling", GameSetup.SAMPLING]]:
+		if model.game.has(entry[0]) and not entry[1].has(model.game[entry[0]]): errors.append("游戏设置无效：" + entry[0])
+	if not model.game.get("autoplay", "") is String: errors.append("默认动作无效")
 	for color in model.palette:
 		if not color is String or not color.length() in [6, 8] or not color.is_valid_hex_number(false): errors.append("色板颜色无效")
 	if model.parts.size() > 256 or model.actions.size() > 256:
@@ -316,6 +321,7 @@ static func validate(model: Dictionary) -> PackedStringArray:
 			errors.append("部件 ID 重复：%s" % p.id)
 		if not p.id is String or not safe_id(str(p.id)) or not p.name is String or not p.parent is String or not p.visible is bool or not numeric(p.rotation) or not numeric(p.z): errors.append("部件字段类型无效")
 		if p.has("kind") and p.kind not in ["part", "joint"]: errors.append("部件类型无效")
+		if not p.get("locked", false) is bool: errors.append("图层锁定状态无效")
 		if p.has("appearance") and (p.get("kind", "part") == "joint" or not LayerStyle.valid(p.appearance)):
 			errors.append("图层样式无效：%s" % p.id)
 		if p.has("role") and (not p.role is String or p.role.length() > 64):
@@ -351,6 +357,8 @@ static func validate(model: Dictionary) -> PackedStringArray:
 			if p.has(field) and not valid_vector(p[field]): errors.append("旋转圆心坐标无效：%s" % p.id)
 		if not safe_path(str(p.asset)):
 			errors.append("素材路径必须为安全相对路径")
+		if p.has("mask") and (not p.mask is String or not safe_path(p.mask) or p.get("kind", "part") == "joint"):
+			errors.append("图层蒙版素材无效")
 	for p in model.parts:
 		if not p is Dictionary or not p.has_all(["id", "parent"]):
 			continue
@@ -369,6 +377,23 @@ static func validate(model: Dictionary) -> PackedStringArray:
 				break
 			seen[parent] = true
 			parent = str(find_part(model, parent).get("parent", ""))
+	var references: Variant = model.get("references", [])
+	if not references is Array or references.size() > 16:
+		errors.append("参考图层列表无效或超过 16 张")
+	else:
+		var reference_ids := {}
+		for reference in references:
+			if not reference is Dictionary or not reference.has_all(["id", "name", "asset", "position", "width", "opacity", "visible"]):
+				errors.append("参考图层字段不完整")
+				continue
+			if not reference.id is String or not safe_id(reference.id) or ids.has(reference.id) or reference_ids.has(reference.id):
+				errors.append("参考图层 ID 无效或重复")
+			reference_ids[reference.id] = true
+			if not reference.name is String or not reference.asset is String or not safe_path(reference.asset) or not reference.visible is bool:
+				errors.append("参考图层名称、素材或可见性无效")
+			if not valid_vector(reference.position) or not LayerStyle.number_in(reference.width, 0.001, 32768.0) \
+					or not LayerStyle.number_in(reference.opacity, 0.0, 1.0):
+				errors.append("参考图层位置、宽度或不透明度无效")
 	var action_ids := {}
 	for clip in model.actions:
 		if not clip is Dictionary or not clip.has_all(["id", "name", "frames", "fps", "loop", "overlay", "tracks"]):
@@ -385,6 +410,17 @@ static func validate(model: Dictionary) -> PackedStringArray:
 		if clip.get("interpolation", "step") not in ["step", "linear", "smooth"]: errors.append("关键帧插值方式无效")
 		if clip.get("rotation_interpolation", "shortest") not in ["shortest", "continuous"]: errors.append("旋转插值方式无效")
 		if not clip.get("lock_movement", false) is bool: errors.append("动作移动锁定无效")
+		if clip.has("game_motion"):
+			var motion: Variant = clip.game_motion
+			if not motion is Dictionary or not motion.get("enabled", false) is bool:
+				errors.append("动作轨迹无效")
+			else:
+				for field in ["x", "y"]:
+					if not LayerStyle.number_in(motion.get(field, 0.0), -4096.0, 4096.0): errors.append("动作轨迹位移无效：" + field)
+				if not LayerStyle.number_in(motion.get("height", 0.0), 0.0, 4096.0): errors.append("动作轨迹高度无效")
+				if not LayerStyle.number_in(motion.get("time", 1.0), 0.01, 1.0): errors.append("动作轨迹时间无效")
+				if not GameSetup.HEADINGS.has(motion.get("heading", "world")) or not GameSetup.CURVES.has(motion.get("curve", "linear")):
+					errors.append("动作轨迹方向或速度曲线无效")
 		if not clip.get("merge_pose", false) is bool: errors.append("动作叠加属性无效")
 		var effects = clip.get("effects", [])
 		if not effects is Array or effects.size() > 64:
@@ -494,6 +530,20 @@ static func valid_physics_path(value: Variant) -> bool:
 		for i in range(1, points.size() - 1):
 			if Geometry2D.segment_intersects_segment(points[i - 1], points[i], points[-1], point) != null: return false
 		points.append(point)
+	return true
+
+static func valid_game_collision(data: Variant) -> bool:
+	if not data is Dictionary or not GameSetup.COLLISION_SHAPES.has(data.get("shape", "circle")): return false
+	var offset: Variant = data.get("offset", [0, 0])
+	if not valid_vector(offset) or maxf(absf(float(offset[0])), absf(float(offset[1]))) > 512.0: return false
+	if data.has("size"):
+		if not valid_vector(data.size): return false
+		if not LayerStyle.number_in(data.size[0], 1.0, 512.0) or not LayerStyle.number_in(data.size[1], 1.0, 512.0): return false
+	if data.has("points"):
+		if not data.points is Array or data.points.size() > GameSetup.MAX_COLLISION_VERTICES: return false
+		for point in data.points:
+			if not valid_vector(point): return false
+		if not GameSetup.valid_polygon(GameSetup.polygon_points(data.points)): return false
 	return true
 
 static func valid_vector(value: Variant) -> bool:

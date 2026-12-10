@@ -1,5 +1,6 @@
 [
   "core/character.gd",
+  "core/game_setup.gd",
   "core/layer_style.gd",
   "core/art_mesh.gd",
   "core/accessory_glue.gd",
@@ -8,6 +9,7 @@
   "services/project_store.gd",
   "runtime/shared/character_view.gd",
   "runtime/shared/layer_composite.gdshader",
+  "runtime/shared/layer_direct.gdshader",
   "runtime/shared/layer_shadow.gdshader",
   "runtime/shared/composite_display.gdshader",
   "runtime/shared/pixel_effects.gd",

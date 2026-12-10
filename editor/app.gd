@@ -30,6 +30,7 @@ var history := History.new()
 var controls: WorkspaceControls
 var mesh_editing := MeshEditing.new(self)
 var asset_import := AssetImport.new(self)
+var references := preload("res://editor/reference_layers.gd").new(self)
 var selected := "head"
 var action_id := "idle"
 var frame := 0
@@ -70,6 +71,11 @@ var pixel_tools: Control
 var game_container: SubViewportContainer
 var game_world: Node2D
 var game_viewport: SubViewport
+var game_keyboard := false
+var game_motion_action := ""
+var mask_part := ""
+var onion_tools: HBoxContainer
+var rig_onion_button: Button
 var mode_buttons: Array[Button] = []
 var action_picker: OptionButton
 var key_edit_button: Button
@@ -143,7 +149,9 @@ func responsive() -> void:
 
 func refresh_all() -> void:
 	building = true
-	if Character.find_part(doc.model, selected).is_empty():
+	if not Character.find_part(doc.model, mask_part).has("mask"): mask_part = ""
+	if references.find(references.selected).is_empty(): references.selected = ""
+	if references.selected.is_empty() and Character.find_part(doc.model, selected).is_empty():
 		selected = str(doc.model.parts[0].id) if not doc.model.parts.is_empty() else ""
 	if Character.find_action(doc.model, action_id).is_empty():
 		action_id = str(doc.model.actions[0].id) if not doc.model.actions.is_empty() else ""
@@ -155,6 +163,7 @@ func refresh_all() -> void:
 	refresh_library()
 	rebuild_inspector()
 	update_canvas()
+	if mode == 2: game_world.configure(doc.model, doc.textures)
 	stored_dirty = doc.dirty()
 	update_title()
 	building = false
@@ -173,6 +182,7 @@ func rebuild_tree() -> void:
 		if not groups.has(parent): groups[parent] = []
 		groups[parent].append(part)
 	add_layer_rows(root, "", groups)
+	references.append_rows(root)
 	building = old
 	tree.ensure_cursor_is_visible.call_deferred()
 
@@ -189,19 +199,26 @@ func add_layer_rows(parent_item: TreeItem, parent_id: String, groups: Dictionary
 		item.set_custom_color(0, ThemeKit.INK if p.visible else ThemeKit.MUTED)
 		item.add_button(0, Icons.get_icon("eye", 14, ThemeKit.INK_2 if p.visible else ThemeKit.MUTED),
 			0, false, "隐藏部件" if p.visible else "显示部件")
+		if p.has("mask"):
+			item.add_button(0, Icons.get_icon("mask", 14, ThemeKit.INK if p.id == mask_part else ThemeKit.MUTED),
+				1, false, "返回图层像素" if p.id == mask_part else "编辑图层蒙版")
+		var locked: bool = p.get("locked", false)
+		item.set_meta("locked", locked)
+		item.add_button(0, Icons.get_icon("lock" if locked else "unlock", 14, ThemeKit.INK if locked else ThemeKit.MUTED),
+			2, false, "解锁图层" if locked else "锁定图层")
 		if p.id == selected: item.select(0)
 		add_layer_rows(item, p.id, groups)
 
 func move_layer(source: String, target: String, above: bool) -> void:
 	var part := Character.find_part(doc.model, source)
 	var other := Character.find_part(doc.model, target)
-	if part.is_empty() or other.is_empty() or source == target: return
+	if part.is_empty() or other.is_empty() or source == target or part.get("locked", false): return
 	edit("调整图层顺序", func() -> void: place_layer(part, other, above))
 	select_part(source)
 
 func bind_layer(id: String, parent: String) -> void:
 	var part := Character.find_part(doc.model, id)
-	if part.is_empty() or part.parent == parent: return
+	if part.is_empty() or part.parent == parent or part.get("locked", false) or not references.find(parent).is_empty(): return
 	if not LayerHierarchy.can_attach(LayerHierarchy.paths(doc.model), id, parent):
 		notify("无法绑定到该图层。新绑定最多三层，且不能形成循环。", true)
 		rebuild_inspector.call_deferred()
@@ -210,15 +227,30 @@ func bind_layer(id: String, parent: String) -> void:
 	select_part(id)
 
 func show_layer_menu(id: String, at: Vector2) -> void:
+	if not references.find(id).is_empty():
+		references.show_menu(id, at)
+		return
 	var part := Character.find_part(doc.model, id)
 	if part.is_empty(): return
 	var menu := PopupMenu.new()
 	menu.theme = theme
+	if part.get("locked", false):
+		menu.add_item("解锁图层", 5)
+		menu.id_pressed.connect(func(_choice: int) -> void: toggle_layer_lock.call_deferred(id))
+		menu.popup_hide.connect(menu.queue_free)
+		add_child(menu)
+		menu.position = Vector2i(at)
+		menu.popup()
+		return
 	menu.add_item("重命名", 0)
 	menu.add_item("图层样式…", 1)
 	menu.set_item_disabled(1, part.get("kind", "part") == "joint")
 	menu.add_item("调整画布大小…", 2)
 	menu.set_item_disabled(2, part.get("kind", "part") == "joint")
+	if part.get("kind", "part") != "joint":
+		menu.add_item("编辑蒙版" if part.has("mask") else "添加蒙版", 3)
+		if part.has("mask"): menu.add_item("删除蒙版", 4)
+	menu.add_item("锁定图层", 5)
 	menu.add_separator()
 	var parents := PopupMenu.new()
 	parents.name = "Parents"
@@ -238,15 +270,24 @@ func show_layer_menu(id: String, at: Vector2) -> void:
 	menu.id_pressed.connect(func(choice: int) -> void:
 		if choice == 0: rename_layer.call_deferred(id)
 		elif choice == 1: show_layer_style.call_deferred(id)
-		elif choice == 2: resize_layer_canvas.call_deferred(id))
+		elif choice == 2: resize_layer_canvas.call_deferred(id)
+		elif choice == 3: edit_layer_mask.call_deferred(id)
+		elif choice == 4: remove_layer_mask.call_deferred(id)
+		elif choice == 5: toggle_layer_lock.call_deferred(id))
 	menu.popup_hide.connect(menu.queue_free)
 	add_child(menu)
 	menu.position = Vector2i(at)
 	menu.popup()
 
 func rename_layer(id: String) -> void:
+	if not references.find(id).is_empty():
+		references.select(id)
+		return
 	var part := Character.find_part(doc.model, id)
-	if part.is_empty(): return
+	if part.is_empty() or part.get("locked", false): return
+	if part.get("kind", "part") != "joint":
+		show_layer_style(id)
+		return
 	flush_field()
 	var dialog := ConfirmationDialog.new()
 	dialog.theme = theme
@@ -274,7 +315,7 @@ func rename_layer(id: String) -> void:
 
 func show_layer_style(id: String) -> void:
 	var part := Character.find_part(doc.model, id)
-	if part.is_empty() or part.get("kind", "part") == "joint": return
+	if part.is_empty() or part.get("kind", "part") == "joint" or part.get("locked", false): return
 	flush_field()
 	select_part(id)
 	var dialog := LayerStyleDialog.new()
@@ -286,6 +327,54 @@ func show_layer_style(id: String) -> void:
 func resize_layer_canvas(id: String) -> void:
 	select_part(id)
 	resize_dialog()
+
+func edit_layer_mask(id: String) -> void:
+	var part := Character.find_part(doc.model, id)
+	if part.is_empty() or part.get("kind", "part") == "joint" or part.get("locked", false): return
+	var art: Image = doc.images.get(part.asset)
+	if art == null: return
+	if not part.has("mask"):
+		edit("添加图层蒙版", func() -> void:
+			part.mask = "assets/%s.png" % Character.uid("mask")
+			var mask := Image.create_empty(art.get_width(), art.get_height(), false, Image.FORMAT_RGBA8)
+			mask.fill(Color.WHITE)
+			doc.images[part.mask] = mask
+			doc.textures[part.mask] = ImageTexture.create_from_image(mask))
+	mask_part = id
+	select_part(id)
+	set_mode(1)
+	pixel.set_tool("pencil")
+
+func toggle_layer_mask(id: String) -> void:
+	if mask_part == id and mode == 1:
+		mask_part = ""
+		select_part(id)
+	else:
+		edit_layer_mask(id)
+
+func remove_layer_mask(id: String) -> void:
+	var part := Character.find_part(doc.model, id)
+	if not part.has("mask") or part.get("locked", false): return
+	if mask_part == id: mask_part = ""
+	edit("删除图层蒙版", func() -> void:
+		var mask: String = part.mask
+		part.erase("mask")
+		doc.images.erase(mask)
+		doc.textures.erase(mask))
+	rebuild_tree()
+	rebuild_inspector()
+
+func toggle_layer_lock(id: String) -> void:
+	var part := Character.find_part(doc.model, id)
+	if part.is_empty(): return
+	flush_field()
+	var locked: bool = not part.get("locked", false)
+	if mask_part == id and locked: mask_part = ""
+	edit("锁定图层" if locked else "解锁图层", func() -> void:
+		if locked: part.locked = true
+		else: part.erase("locked"))
+	rebuild_tree()
+	rebuild_inspector()
 
 func place_layer(part: Dictionary, relative: Dictionary, above: bool = true) -> void:
 	var order := Character.draw_order(doc.model)
@@ -349,21 +438,38 @@ func open_library_folder() -> void:
 		notify("无法打开本机存档目录：" + data_root, true)
 
 func select_part(id: String) -> void:
+	if not references.find(id).is_empty():
+		references.select(id)
+		return
 	select_parts(PackedStringArray() if id.is_empty() else PackedStringArray([id]))
 
 func select_parts(ids: PackedStringArray) -> void:
+	references.selected = ""
 	stage.selected_ids = ids
 	if not ids.has(selected): selected = ids[0] if not ids.is_empty() else ""
+	if mask_part != selected: mask_part = ""
 	rebuild_tree()
 	rebuild_inspector()
 	update_canvas()
 
+func select_layer_pixels(id: String) -> void:
+	if mode != 1 or Character.find_part(doc.model, id).is_empty(): return
+	flush_field()
+	select_part(id)
+	pixel.select_opaque()
+
 func set_mode(value: int) -> void:
+	if value != 1: pixel.cancel_transform()
+	if value != mode: game_keyboard = false
 	mode = value
+	if mode != 1 and not references.selected.is_empty():
+		references.selected = ""
+		selected = str(doc.model.parts[0].id) if not doc.model.parts.is_empty() else ""
+		rebuild_tree()
 	playing = false
 	if game_world != null:
 		game_world.configure(doc.model, doc.textures)
-		game_world.enabled = mode == 2
+		game_world.enabled = false
 		game_world.clear_input()
 	update_canvas()
 	rebuild_inspector()
@@ -378,6 +484,9 @@ func update_canvas(preserve_motion: bool = false) -> void:
 	rig_canvas_tools.visible = stage.visible
 	paint_background_controls.visible = pixel.visible
 	pixel_tools.visible = mode == 1
+	tree.select_alpha = mode == 1
+	onion_tools.visible = mode == 1
+	rig_onion_button.visible = mode == 0
 	add_joint_button.visible = mode == 0
 	for i in 4: mode_buttons[i].button_pressed = mode == i
 	stage.selected = selected
@@ -393,6 +502,7 @@ func update_canvas(preserve_motion: bool = false) -> void:
 	timeline.clip = Character.find_action(doc.model, action_id)
 	timeline.frame = frame
 	timeline.selected = selected
+	key_edit_button.disabled = not references.selected.is_empty() or layer_locked(selected)
 	timeline.custom_minimum_size.y = 22 + doc.model.parts.size() * 27
 	var strip := maxi(400, 152 + int(timeline.clip.get("frames", 8)) * 24)
 	# 帧数少时也让轨道铺满可视宽度，避免轨道带在半路截断。
@@ -410,23 +520,34 @@ func current_asset(p: Dictionary) -> String:
 func update_paint_board(keep_selection: bool = false) -> void:
 	var clip := Character.find_action(doc.model, action_id)
 	var part := Character.find_part(doc.model, selected)
-	var asset := current_asset(part) if not part.is_empty() else ""
-	var editable: bool = not part.is_empty() and part.get("kind", "part") != "joint" and Character.visible_with_parent(doc.model, part, clip, frame)
+	pixel.mask_paint = mask_part == selected and part.has("mask")
+	var asset := paint_asset(part) if not part.is_empty() else ""
+	var editable: bool = not part.is_empty() and not part.get("locked", false) and part.get("kind", "part") != "joint" and Character.visible_with_parent(doc.model, part, clip, frame)
+	pixel.transform_can_expand = not geometry_uses_canvas(part)
 	pixel.set_board(doc.get_instance_id(), doc.model, doc.textures, stage.bounds,
 		action_id, frame, part, doc.images.get(asset) if editable else null, keep_selection)
+	pixel.set_references(references.items(), doc.reference_art, references.find(references.selected))
 	pixel.update_onion(playing)
+
+func paint_asset(part: Dictionary) -> String:
+	return str(part.mask) if mask_part == part.id and part.has("mask") else current_asset(part)
 
 func update_paint_label() -> void:
 	var part := Character.find_part(doc.model, selected)
+	var reference := references.find(references.selected)
 	var name_text := str(part.get("name", "未选择图层"))
-	if pixel.image == null and not part.is_empty(): name_text += " · 不可绘制"
+	if not reference.is_empty(): name_text = "参考 · " + str(reference.name)
+	if pixel.mask_paint: name_text += " · 蒙版"
+	if pixel.image != null: name_text += " · %d × %d px" % [pixel.image.get_width(), pixel.image.get_height()]
+	if part.get("locked", false): name_text += " · 已锁定"
+	elif pixel.image == null and not part.is_empty(): name_text += " · 不可绘制"
 	canvas_label.text = "%d%%  ·  %s" % [roundi(pixel.zoom * 100), name_text]
 	canvas_label.tooltip_text = name_text
 
 func refresh_pixel_stroke() -> void:
 	var part := Character.find_part(doc.model, selected)
 	if part.is_empty(): return
-	var asset := current_asset(part)
+	var asset := paint_asset(part)
 	var texture: ImageTexture = pixel.texture
 	doc.textures[asset] = texture
 	pixel.board.invalidate_art(texture)
@@ -435,7 +556,7 @@ func refresh_pixel_stroke() -> void:
 func finish_pixel_stroke() -> void:
 	var part := Character.find_part(doc.model, selected)
 	if not part.is_empty() and pixel.image != null:
-		doc.textures[current_asset(part)] = ImageTexture.create_from_image(pixel.image)
+		doc.textures[paint_asset(part)] = ImageTexture.create_from_image(pixel.image)
 	commit_change("像素笔画")
 
 func seek(value: int) -> void:
@@ -447,6 +568,7 @@ func seek(value: int) -> void:
 	rebuild_inspector()
 
 func toggle_play() -> void:
+	pixel.cancel_transform()
 	var clip := Character.find_action(doc.model, action_id)
 	if clip.is_empty(): return
 	playing = not playing
@@ -489,7 +611,7 @@ func _process(delta: float) -> void:
 				else: stage.view.refresh_effects()
 				stage.queue_redraw()
 	if game_world != null:
-		game_world.enabled = mode == 2 and game_container.has_focus() and not is_instance_valid(bindings_dialog)
+		game_world.enabled = mode == 2 and game_keyboard and game_container.has_focus() and not is_instance_valid(bindings_dialog)
 
 func begin_change() -> void:
 	before = doc.snapshot()
@@ -498,7 +620,7 @@ func begin_change() -> void:
 func begin_pixel_stroke() -> void:
 	playing = false
 	begin_change()
-	if not pixel_frame_edit: return
+	if pixel.mask_paint or not pixel_frame_edit: return
 	var asset := prepare_frame_image()
 	if not asset.is_empty() and pixel.image != doc.images[asset]:
 		doc.textures[asset] = ImageTexture.create_from_image(doc.images[asset])
@@ -506,7 +628,7 @@ func begin_pixel_stroke() -> void:
 
 func commit_change(text: String) -> void:
 	if before.is_empty(): return
-	if hash(before) != hash(doc.snapshot()):
+	if before.model != doc.model or before.art != doc.snapshot().art or before.sources != doc.sources:
 		history.push(before, text)
 	before = {}
 	stored_dirty = doc.dirty()
@@ -527,6 +649,7 @@ func update_title() -> void:
 	redo_button.disabled = history.redo_stack.is_empty()
 
 func undo() -> void:
+	pixel.cancel_transform()
 	var state := history.undo(doc.snapshot())
 	if not state.is_empty():
 		doc.restore(state)
@@ -534,6 +657,7 @@ func undo() -> void:
 		notify("已撤销")
 
 func redo() -> void:
+	pixel.cancel_transform()
 	var state := history.redo(doc.snapshot())
 	if not state.is_empty():
 		doc.restore(state)
@@ -551,11 +675,26 @@ func drag_part(id: String, offset: Vector2) -> void:
 	update_canvas()
 
 func drag_paint_layer(offset: Vector2) -> void:
+	var reference := references.find(references.selected)
+	if not reference.is_empty():
+		var position := (Character.vec(reference.position) + offset).clamp(Vector2.ONE * -32768, Vector2.ONE * 32768)
+		reference.position = [position.x, position.y]
+		pixel.queue_redraw()
+		return
 	var part := Character.find_part(doc.model, selected)
 	if part.is_empty(): return
 	var clip := Character.find_action(doc.model, action_id)
 	move_part(part, offset, Character.transforms(doc.model, clip, frame), clip)
 	update_paint_board(true)
+
+func scale_paint_reference(width: float) -> void:
+	var reference := references.find(references.selected)
+	if reference.is_empty(): return
+	reference.width = clampf(width, 0.001, 32768.0)
+	pixel.queue_redraw()
+
+func layer_locked(id: String) -> bool:
+	return bool(Character.find_part(doc.model, id).get("locked", false))
 
 func has_selected_parent(part: Dictionary, ids: PackedStringArray) -> bool:
 	var parent := str(part.parent)
@@ -565,6 +704,7 @@ func has_selected_parent(part: Dictionary, ids: PackedStringArray) -> bool:
 	return false
 
 func move_part(p: Dictionary, offset: Vector2, transforms: Dictionary, clip: Dictionary) -> void:
+	if p.get("locked", false): return
 	if transforms.has(p.parent):
 		var parent: Transform2D = transforms[p.parent]
 		offset = parent.basis_xform_inv(offset)
@@ -587,7 +727,7 @@ func move_part(p: Dictionary, offset: Vector2, transforms: Dictionary, clip: Dic
 func rotate_part(id: String, delta: float) -> void:
 	var part := Character.find_part(doc.model, id)
 	var initial := Character.find_part(before.get("model", {}), id)
-	if part.is_empty() or initial.is_empty(): return
+	if part.is_empty() or initial.is_empty() or part.get("locked", false): return
 	var clip := Character.find_action(doc.model, action_id)
 	if key_edit and not clip.is_empty():
 		var old_clip := Character.find_action(before.model, action_id)
@@ -614,7 +754,7 @@ func align_rotation_to_path(part: Dictionary) -> void:
 func move_rotation_pivot(id: String, offset: Vector2) -> void:
 	var part := Character.find_part(doc.model, id)
 	var initial := Character.find_part(before.get("model", {}), id)
-	if part.is_empty() or initial.is_empty(): return
+	if part.is_empty() or initial.is_empty() or part.get("locked", false): return
 	if stage.view.pixel_grid_enabled(): offset = offset.round()
 	if offset.is_zero_approx() and not initial.has("rotation_pivot") and not initial.has("rotation_anchor"):
 		part.erase("rotation_pivot")
@@ -630,12 +770,13 @@ func move_rotation_pivot(id: String, offset: Vector2) -> void:
 
 func duplicate_drag_layer(id: String) -> void:
 	var part := Character.find_part(doc.model, id)
-	if part.is_empty() or doc.model.parts.size() >= 256: return
+	if part.is_empty() or part.get("locked", false) or doc.model.parts.size() >= 256: return
 	var copy := part.duplicate(true)
 	copy.id = Character.uid("part")
 	copy.name += " 副本"
 	var assets := {}
 	copy.asset = duplicate_layer_asset(copy.id, part.asset, assets)
+	if part.has("mask"): copy.mask = duplicate_layer_asset(copy.id, part.mask, assets)
 	for clip in doc.model.actions:
 		if not clip.tracks.has(id): continue
 		var keys: Array = clip.tracks[id].duplicate(true)
@@ -655,13 +796,14 @@ func duplicate_layer_asset(id: String, asset: String, assets: Dictionary) -> Str
 	return assets[asset]
 
 func insert_key() -> void:
-	if selected.is_empty(): return
+	if selected.is_empty() or layer_locked(selected): return
 	var clip := Character.find_action(doc.model, action_id)
 	if clip.is_empty(): return
 	edit("插入关键帧", func() -> void: Character.set_key(clip, selected, frame, Character.pose(clip, selected, frame)))
 	notify("已在第 %d 帧插入关键帧" % (frame + 1))
 
 func move_key(id: String, source: int, destination: int) -> void:
+	if layer_locked(id): return
 	var clip := Character.find_action(doc.model, action_id)
 	if clip.is_empty() or source == destination or destination < 0 or destination >= int(clip.frames): return
 	var keys: Array = clip.get("tracks", {}).get(id, [])
@@ -749,18 +891,22 @@ func load_project(path: String) -> void:
 		notify(error, true)
 		return
 	doc = next
+	references.selected = ""
+	mask_part = ""
+	game_keyboard = false
+	game_motion_action = ""
 	active_template = ""
 	remember_project()
 	history = History.new()
 	frame = 0
 	playing = false
 	refresh_all()
-	if mode == 2: game_world.configure(doc.model, doc.textures)
 	notify("已打开  ·  " + path)
 
 func file_selected(path: String) -> void:
 	if file_purpose == "open": guard(func() -> void: load_project(path))
 	elif file_purpose == "image": asset_import.accept_image(path)
+	elif file_purpose == "reference": references.import_file(path)
 	elif file_purpose == "replace": replace_image(path)
 	elif file_purpose == "frame_image": replace_image(path, true)
 	elif file_purpose == "psd": asset_import.accept_psd(path)
@@ -820,6 +966,10 @@ func show_desktop_profiles() -> void:
 	dialog.popup_centered(Vector2i(568, 360))
 
 func new_character(kind: String, character_name: String = "", canvas_size := Vector2i.ZERO) -> void:
+	references.selected = ""
+	mask_part = ""
+	game_keyboard = false
+	game_motion_action = ""
 	var paint_blank := kind == "empty" and canvas_size != Vector2i.ZERO
 	if paint_blank:
 		doc = Templates.make_blank(character_name, canvas_size)
@@ -837,7 +987,6 @@ func new_character(kind: String, character_name: String = "", canvas_size := Vec
 	if paint_blank:
 		set_mode(1)
 		pixel.set_tool("pencil")
-	elif mode == 2: game_world.configure(doc.model, doc.textures)
 
 func duplicate_character() -> void:
 	active_template = ""
@@ -853,26 +1002,45 @@ func add_part() -> void:
 	var id := Character.uid("part")
 	var paths := LayerHierarchy.paths(doc.model)
 	var parent := LayerHierarchy.display_parent(paths.get(selected, PackedStringArray()))
-	var order := Character.draw_order(doc.model)
-	order.reverse()
-	var top_sibling := {}
-	for part in order:
-		if LayerHierarchy.display_parent(paths[part.id]) == parent:
-			top_sibling = part
+	var reference := Character.find_part(doc.model, selected)
+	var used_names := {}
+	for p in doc.model.parts: used_names[p.name] = true
+	var number := 1
+	while used_names.has("图层 %d" % number): number += 1
+	var extent := Vector2i(16, 16)
+	var anchor := Vector2(8, 8)
+	var world := Transform2D.IDENTITY
+	var transforms := Character.transforms(doc.model, {}, 0)
+	for p in [reference] + doc.model.parts:
+		var image: Image = doc.images.get(p.get("asset", ""))
+		if image != null and p.get("kind", "part") != "joint":
+			extent = image.get_size()
+			anchor = Character.vec(p.pivot)
+			world = transforms.get(p.id, Transform2D.IDENTITY)
 			break
+	var basis: Transform2D = transforms.get(parent, Transform2D.IDENTITY)
+	var local := basis.affine_inverse() * world
+	var same_parent: bool = reference.has("asset") and doc.images.has(reference.asset) and reference.parent == parent and reference.get("kind", "part") != "joint"
 	edit("新建图层", func() -> void:
-		var p := Character.part(id, "新图层", parent, [0, 0], [8, 8], 6)
+		var p := Character.part(id, "图层 %d" % number, parent, [local.origin.x, local.origin.y], [anchor.x, anchor.y], 0)
+		p.rotation = rad_to_deg(local.get_rotation())
+		if same_parent:
+			p.position = reference.position.duplicate()
+			p.rotation = reference.rotation
+			for field in ["rotation_pivot", "rotation_anchor"]:
+				if reference.has(field): p[field] = reference[field].duplicate()
 		doc.model.parts.append(p)
-		place_layer(p, top_sibling)
-		var img := Image.create(16, 16, false, Image.FORMAT_RGBA8)
-		img.fill(Color.TRANSPARENT)
-		doc.images[p.asset] = img
+		place_layer(p, reference, false)
+		doc.images[p.asset] = Image.create_empty(extent.x, extent.y, false, Image.FORMAT_RGBA8)
 		doc.refresh_textures())
 	select_part(id)
 
 func delete_part() -> void:
+	if not references.selected.is_empty():
+		references.remove(references.selected)
+		return
 	var p := Character.find_part(doc.model, selected)
-	if p.is_empty(): return
+	if p.is_empty() or p.get("locked", false): return
 	edit("删除部件", func() -> void:
 		for child in doc.model.parts:
 			if child.parent == selected: Character.reparent(doc.model, child.id, p.parent)
@@ -1172,7 +1340,7 @@ func launch_desktop() -> void:
 	var temporary := data_root.path_join("preview").path_join(str(doc.model.id))
 	var original_path: String = doc.path
 	var original_fingerprint: String = doc.saved_fingerprint
-	var error: String = doc.save_to(temporary)
+	var error: String = doc.save_to(temporary, false)
 	doc.path = original_path
 	doc.saved_fingerprint = original_fingerprint
 	if not error.is_empty(): notify(error, true); return
@@ -1212,6 +1380,10 @@ func _shortcut_input(event: InputEvent) -> void:
 		return
 	if event is InputEventKey and event.pressed and not event.echo and event.ctrl_pressed:
 		match event.keycode:
+			KEY_T:
+				if mode != 1: return
+				start_pixel_transform()
+				get_viewport().set_input_as_handled()
 			KEY_S:
 				if event.shift_pressed: save_as()
 				else: save_project()
@@ -1277,6 +1449,7 @@ func verify_install() -> void:
 	get_tree().quit(0 if errors.is_empty() else 1)
 
 func remove_key() -> void:
+	if selected.is_empty() or layer_locked(selected): return
 	var clip := Character.find_action(doc.model, action_id)
 	edit("删除关键帧", func() -> void:
 		var keys: Array = clip.get("tracks", {}).get(selected, [])
@@ -1285,6 +1458,7 @@ func remove_key() -> void:
 	rebuild_inspector()
 
 func choose_replacement() -> void:
+	if selected.is_empty() or layer_locked(selected): return
 	file_purpose = "replace"
 	file_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
 	file_dialog.filters = PackedStringArray(["*.png,*.jpg,*.jpeg,*.webp ; 部件图片"])
@@ -1292,11 +1466,13 @@ func choose_replacement() -> void:
 	file_dialog.popup_centered()
 
 func choose_frame_replacement() -> void:
+	if selected.is_empty() or layer_locked(selected): return
 	choose_replacement()
 	file_purpose = "frame_image"
 	file_dialog.title = "替换第 %d 帧图片" % (frame + 1)
 
 func replace_image(path: String, frame_only: bool = false) -> void:
+	if selected.is_empty() or layer_locked(selected): return
 	var img := Image.load_from_file(path)
 	if img == null or img.is_empty() or img.get_width() > 4096 or img.get_height() > 4096:
 		notify("图片无法读取或尺寸超过 4096 像素", true); return
@@ -1316,7 +1492,7 @@ func replace_image(path: String, frame_only: bool = false) -> void:
 func prepare_frame_image(blank: bool = false, force_copy: bool = false) -> String:
 	var p := Character.find_part(doc.model, selected)
 	var clip := Character.find_action(doc.model, action_id)
-	if p.is_empty() or clip.is_empty(): return ""
+	if p.is_empty() or clip.is_empty() or p.get("locked", false): return ""
 	var source := current_asset(p)
 	if not doc.images.has(source): return ""
 	var pose := Character.pose(clip, selected, frame)
@@ -1347,6 +1523,7 @@ func prepare_frame_image(blank: bool = false, force_copy: bool = false) -> Strin
 	return asset
 
 func isolate_frame() -> void:
+	if layer_locked(selected): return
 	edit("独立帧图片", func() -> void:
 		prepare_frame_image(false, true)
 		doc.refresh_textures())
@@ -1374,24 +1551,68 @@ func copy_previous_frame() -> void:
 		Character.set_key(clip, selected, frame, pose)
 		doc.refresh_textures())
 
+func start_pixel_transform() -> void:
+	if mode != 1 or pixel.image == null: return
+	flush_field()
+	playing = false
+	pixel.start_transform()
+
+func geometry_uses_canvas(part: Dictionary) -> bool:
+	return part.has("mesh") or part.has("mask") or part.get("spring", {}).has("sections")
+
+func apply_pixel_transform(result: Dictionary) -> void:
+	apply_pixel_image(result.image, result.offset, "自由变换")
+
+func apply_pixel_image(next: Image, offset: Vector2i, text: String) -> void:
+	var p := Character.find_part(doc.model, selected)
+	if p.is_empty() or p.get("locked", false): return
+	var active_asset := paint_asset(p)
+	var frame_only: bool = mode == 1 and pixel_frame_edit and not pixel.mask_paint
+	var auto_fit: bool = pixel.auto_fit
+	pixel.auto_fit = false
+	edit(text, func() -> void:
+		var target := prepare_frame_image(false, true) if frame_only else active_asset
+		if target.is_empty(): return
+		if offset != Vector2i.ZERO:
+			if frame_only:
+				var clip := Character.find_action(doc.model, action_id)
+				var pose := Character.pose(clip, p.id, frame)
+				var pivot := Character.image_pivot(p, pose) + Vector2(offset)
+				pose.image_pivot = [pivot.x, pivot.y]
+				Character.set_key(clip, p.id, frame, pose)
+			else:
+				for part in doc.model.parts:
+					for clip in doc.model.actions:
+						for key in clip.tracks.get(part.id, []):
+							if str(key.get("asset", part.asset)) != target: continue
+							if not key.has("image_pivot") and part.asset == target: continue
+							var keyed := Character.image_pivot(part, key) + Vector2(offset)
+							key.image_pivot = [keyed.x, keyed.y]
+					if part.asset == target:
+						var pivot := Character.vec(part.pivot) + Vector2(offset)
+						part.pivot = [pivot.x, pivot.y]
+		doc.images[target] = next
+		doc.textures[target] = ImageTexture.create_from_image(next))
+	pixel.auto_fit = auto_fit
+
 func crop_image() -> void:
 	var p := Character.find_part(doc.model, selected)
-	if p.is_empty(): return
-	var asset := current_asset(p)
-	if (mode == 1 and pixel_frame_edit) or asset != p.asset:
-		notify("逐帧图片请使用画布调整；基础图片裁边请切换到共用图片", true); return
-	var img: Image = doc.images[asset]
+	if p.is_empty() or p.get("locked", false): return
+	var img: Image = doc.images.get(current_asset(p))
+	if img == null: return
 	var used := img.get_used_rect()
-	if used.size == Vector2i.ZERO: notify("图片完全透明，无可裁内容"); return
-	edit("透明裁边", func() -> void:
-		doc.images[asset] = img.get_region(used)
-		p.pivot = [float(p.pivot[0]) - used.position.x, float(p.pivot[1]) - used.position.y]
-		doc.refresh_textures())
-	update_canvas()
+	if not used.has_area(): notify("图片完全透明，无可裁内容"); return
+	if used.size == img.get_size(): notify("图片四周没有可裁的透明边缘"); return
+	if geometry_uses_canvas(p):
+		notify("此图层的蒙版、网格或分段物理使用原画布坐标，暂时无法裁边。", true)
+		return
+	pixel.cancel_transform()
+	apply_pixel_image(img.get_region(used), -used.position, "裁去透明边缘")
+	notify("已裁边 · %d × %d → %d × %d px" % [img.get_width(), img.get_height(), used.size.x, used.size.y])
 
 func resize_dialog() -> void:
 	var p := Character.find_part(doc.model, selected)
-	if p.is_empty(): return
+	if p.is_empty() or p.get("locked", false): return
 	var asset := current_asset(p)
 	var frame_only := mode == 1 and pixel_frame_edit
 	var img: Image = doc.images.get(asset)

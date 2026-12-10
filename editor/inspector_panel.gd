@@ -11,18 +11,21 @@ const ScrubSpinBox = preload("res://editor/scrub_spin_box.gd")
 const PalettePanel = preload("res://editor/palette_panel.gd")
 const BrushTips = preload("res://editor/brush_tips.gd")
 const LayerHierarchy = preload("res://editor/layer_hierarchy.gd")
+const GameInspector = preload("res://editor/game_inspector.gd")
 
 var app: Control
 var tabs: HBoxContainer
 var scroll: ScrollContainer
 var page := "部件"
 var palette_panel: PalettePanel
+var game_panel: GameInspector
 var paint_colors: Array[ColorPickerButton] = []
 var brush_size_field: SpinBox
 
 func _init(editor: Control) -> void:
 	app = editor
 	palette_panel = PalettePanel.new(app)
+	game_panel = GameInspector.new(app)
 
 func build_tabs(container: HBoxContainer, content_scroll: ScrollContainer) -> void:
 	tabs = container
@@ -52,10 +55,14 @@ func render() -> void:
 		child.queue_free()
 
 	if app.mode == 2:
-		game_inspector()
+		game_panel.render()
 		return
 	if app.mode == 3:
 		desktop_inspector()
+		return
+	var reference: Dictionary = app.references.find(app.references.selected)
+	if app.mode == 1 and not reference.is_empty():
+		app.references.inspector(reference)
 		return
 	if app.mode == 0 and page == "角色":
 		character_inspector()
@@ -67,6 +74,10 @@ func render() -> void:
 	if p.is_empty():
 		section("尚无图层" if app.doc.model.parts.is_empty() else "未选中图层")
 		app.controls.action_row(app.inspector, "新建图层", "new", app.add_part)
+		return
+	if p.get("locked", false):
+		section("已锁定 · " + str(p.name))
+		app.controls.action_row(app.inspector, "解锁图层", "unlock", app.toggle_layer_lock.bind(p.id))
 		return
 	if app.mode == 1 and p.get("kind", "part") != "joint":
 		pixel_inspector(p)
@@ -508,21 +519,38 @@ func effect_fields(clip: Dictionary) -> void:
 
 func pixel_inspector(p: Dictionary) -> void:
 	rule()
-	section("绘制 · " + p.name)
+	section(("蒙版 · " if app.pixel.mask_paint else "绘制 · ") + p.name)
+	if app.pixel.free_transform != null:
+		section("自由变换")
+		var row := HBoxContainer.new()
+		app.inspector.add_child(row)
+		app.controls.tool_button(row, "flip", "水平翻转", app.pixel.flip_transform.bind(0))
+		app.controls.tool_button(row, "flip_y", "垂直翻转", app.pixel.flip_transform.bind(1))
+		app.controls.tool_button(row, "rotate", "顺时针旋转 90°", app.pixel.rotate_transform.bind(90.0))
+		app.controls.action_row(app.inspector, "应用变换", "check", app.pixel.apply_transform)
+		app.controls.action_row(app.inspector, "取消变换", "close", app.pixel.cancel_transform)
+		return
 
-	var scope := HBoxContainer.new()
-	scope.add_theme_constant_override("separation", 4)
-	app.inspector.add_child(scope)
-	var group := ButtonGroup.new()
-	for i in 2:
-		var option: Button = app.controls.button(scope, ["当前帧", "共用图片"][i], func() -> void:
-			app.pixel_frame_edit = i == 0
-			app.rebuild_inspector.call_deferred())
-		option.toggle_mode = true
-		option.button_group = group
-		option.button_pressed = app.pixel_frame_edit == (i == 0)
-		option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		option.tooltip_text = ["只修改当前帧的像素", "修改使用这张图片的所有帧"][i]
+	if not app.pixel.mask_paint:
+		var scope := HBoxContainer.new()
+		scope.add_theme_constant_override("separation", 4)
+		app.inspector.add_child(scope)
+		var group := ButtonGroup.new()
+		for i in 2:
+			var option: Button = app.controls.button(scope, ["当前帧", "共用图片"][i], func() -> void:
+				app.pixel_frame_edit = i == 0
+				app.rebuild_inspector.call_deferred())
+			option.toggle_mode = true
+			option.button_group = group
+			option.button_pressed = app.pixel_frame_edit == (i == 0)
+			option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			option.tooltip_text = ["只修改当前帧的像素", "修改使用这张图片的所有帧"][i]
+
+	if app.pixel.tool == "shape":
+		section(["空心矩形", "实心矩形", "空心圆形", "实心圆形"][app.pixel.shape_kind])
+		if app.pixel.shape_kind % 2 == 0:
+			app.controls.number_field(app.inspector, "线条粗细 / px", app.pixel.shape_width, 1, 256, 1,
+				func(value: float) -> void: app.pixel.shape_width = int(value))
 
 	if app.pixel.tool in ["pencil", "eraser"]:
 		var tips := OptionButton.new()
@@ -549,9 +577,11 @@ func pixel_inspector(p: Dictionary) -> void:
 			var perfect: CheckBox = app.controls.check_field(app.inspector, "像素完美（Pixel Perfect）", app.pixel.pixel_perfect, func(value: bool) -> void:
 				app.pixel.pixel_perfect = value)
 			perfect.tooltip_text = "1 px 像素笔去除同一笔画中的 L 形拐角。"
-			perfect.disabled = app.pixel.brush_size != 1 or app.pixel.brush_tip != "pixel"
+			perfect.disabled = app.pixel.brush_size != 1 or app.pixel.brush_tip not in ["pixel", "pixel_circle"]
 			brush_size_field.value_changed.connect(func(value: float) -> void:
-				perfect.disabled = int(value) != 1 or app.pixel.brush_tip != "pixel")
+				perfect.disabled = int(value) != 1 or app.pixel.brush_tip not in ["pixel", "pixel_circle"])
+
+	if app.pixel.tool in ["pencil", "eraser"]: symmetry_fields()
 
 	section("画笔颜色")
 	var colors := HBoxContainer.new()
@@ -563,17 +593,24 @@ func pixel_inspector(p: Dictionary) -> void:
 		channel.add_child(app.controls.label("左键 · 主色" if i == 0 else "右键 · 副色", 12, ThemeKit.INK_2))
 		var picker := ColorPickerButton.new()
 		picker.custom_minimum_size.y = 30
+		picker.edit_alpha = not app.pixel.mask_paint
 		picker.tooltip_text = "Alt + %s拖动取色" % ("左键" if i == 0 else "右键")
 		channel.add_child(picker)
 		var wheel := picker.get_picker()
 		wheel.picker_shape = ColorPicker.SHAPE_HSV_WHEEL
 		ThemeKit.style_color_picker(wheel)
 		picker.color_changed.connect(func(c: Color) -> void:
-			if i == 0: app.pixel.color = c
-			else: app.pixel.secondary_color = c
+			app.pixel.set_paint_color(i == 0, c)
 			sync_paint_colors())
 		paint_colors.append(picker)
 	sync_paint_colors()
+	if app.pixel.mask_paint:
+		app.controls.action_row(app.inspector, "黑色隐藏 / 白色显示", "mask", func() -> void:
+			app.pixel.mask_primary = Color.BLACK
+			app.pixel.mask_secondary = Color.WHITE
+			sync_paint_colors())
+		app.controls.action_row(app.inspector, "返回图层绘制", "pencil", app.toggle_layer_mask.bind(p.id))
+		return
 
 	section("色板")
 	palette_panel.build(app.inspector)
@@ -586,41 +623,50 @@ func pixel_inspector(p: Dictionary) -> void:
 	app.controls.action_row(app.inspector, "新建空白帧", "new", app.blank_frame)
 	app.controls.action_row(app.inspector, "导入当前帧图片", "image", app.choose_frame_replacement)
 	var crop: Button = app.controls.action_row(app.inspector, "裁去透明边缘", "fit", app.crop_image)
-	crop.disabled = app.pixel_frame_edit or app.current_asset(p) != str(p.asset)
-	crop.tooltip_text = "基础图片裁边会同步枢轴；逐帧图片请使用画布调整"
+	crop.tooltip_text = "按当前绘制范围裁掉全透明行列，并保留像素在角色里的位置。"
 	app.controls.action_row(app.inspector, "调整画布 / 重采样", "flip", app.resize_dialog)
+
+func symmetry_fields() -> void:
+	var pixel: Control = app.pixel
+	app.controls.check_field(app.inspector, "对称绘制", pixel.symmetry_enabled, func(value: bool) -> void:
+		pixel.symmetry_enabled = value
+		pixel.queue_redraw()
+		app.rebuild_inspector.call_deferred())
+	if not pixel.symmetry_enabled or pixel.image == null: return
+	app.controls.check_field(app.inspector, "显示对称轴", pixel.symmetry_guides, func(value: bool) -> void:
+		pixel.symmetry_guides = value
+		pixel.queue_redraw())
+	app.controls.number_field(app.inspector, "轴数", pixel.symmetry_axes, 1, 8, 1, func(value: float) -> void:
+		pixel.symmetry_axes = int(value)
+		pixel.queue_redraw())
+	app.controls.number_field(app.inspector, "轴角度 / °", pixel.symmetry_angle, 0, 180, 1, func(value: float) -> void:
+		pixel.symmetry_angle = value
+		pixel.queue_redraw())
+	var radius: SpinBox = app.controls.number_field(app.inspector, "范围半径 / px", pixel.symmetry_radius, 0, 4096, 1,
+		func(value: float) -> void:
+			pixel.symmetry_radius = value
+			pixel.queue_redraw())
+	radius.tooltip_text = "0 表示整个图层。超出范围的笔画照常绘制。"
+	for axis in 2:
+		var center: Vector2 = pixel.symmetry_origin()
+		app.controls.number_field(app.inspector, ["轴心 X / px", "轴心 Y / px"][axis], center[axis], -4096, 8192, 0.5,
+			func(value: float) -> void:
+				var next: Vector2 = pixel.symmetry_origin()
+				next[axis] = value
+				pixel.symmetry_center = next
+				pixel.queue_redraw())
+	app.controls.action_row(app.inspector, "轴心居中", "fit", func() -> void:
+		pixel.symmetry_center = Vector2.INF
+		pixel.queue_redraw()
+		app.rebuild_inspector.call_deferred())
 
 func sync_paint_colors() -> void:
 	if paint_colors.size() != 2: return
-	paint_colors[0].color = app.pixel.color
-	paint_colors[1].color = app.pixel.secondary_color
+	paint_colors[0].color = app.pixel.get_paint_color(true)
+	paint_colors[1].color = app.pixel.get_paint_color(false)
 
 func sync_brush_size() -> void:
 	if is_instance_valid(brush_size_field): brush_size_field.value = app.pixel.active_brush_size()
-
-func game_inspector() -> void:
-	rule()
-	section("游戏场景")
-	app.controls.number_field(app.inspector, "显示倍率", float(app.doc.model.game.get("visual_scale", 2.0)), 0.1, 8, 0.05, func(v: float) -> void:
-		app.edit("修改游戏显示倍率", func() -> void: app.doc.model.game.visual_scale = v)
-		app.game_world.configure(app.doc.model, app.doc.textures))
-	app.controls.number_field(app.inspector, "移动 / px·s", float(app.doc.model.game.speed), 10, 600, 1, func(v: float) -> void:
-		app.edit("修改移动速度", func() -> void: app.doc.model.game.speed = v)
-		app.game_world.configure(app.doc.model, app.doc.textures))
-	app.controls.number_field(app.inspector, "碰撞半径 / px", float(app.doc.model.game.collision_radius), 2, 40, 1, func(v: float) -> void:
-		app.edit("修改碰撞半径", func() -> void: app.doc.model.game.collision_radius = v)
-		app.game_world.configure(app.doc.model, app.doc.textures))
-	app.controls.gap(app.inspector, 4)
-	app.controls.action_row(app.inspector, "操控角色", "play", func() -> void: app.game_container.grab_focus())
-	app.controls.action_row(app.inspector, "复位场景", "back", func() -> void: app.game_world.reset_world())
-	app.controls.action_row(app.inspector, "控制绑定", "keys", app.show_controls)
-
-	rule()
-	section("当前绑定")
-	for binding in app.doc.model.bindings:
-		var line = app.controls.label("%s　·　%s" % [binding.key, binding.command], 12, ThemeKit.INK_2)
-		line.custom_minimum_size.x = 0
-		app.inspector.add_child(line)
 
 func desktop_inspector() -> void:
 	rule()

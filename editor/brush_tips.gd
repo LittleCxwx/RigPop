@@ -1,9 +1,10 @@
 extends RefCounted
 
-const NAMES := {"pixel": "像素笔", "round": "圆笔", "pencil": "铅笔", "blade": "柳叶刀", "ink": "毛笔", "soft": "柔边笔"}
+const NAMES := {"pixel": "像素笔 · 方形", "pixel_circle": "像素笔 · 圆形", "round": "圆笔", "pencil": "铅笔", "blade": "柳叶刀", "ink": "毛笔", "soft": "柔边笔"}
 
 static func mask(kind: String, point: Vector2, size: float, angle: float) -> float:
 	if kind == "pixel": return 1.0
+	if kind == "pixel_circle": return 1.0 if point.length_squared() <= size * size * 0.25 else 0.0
 	var p := point.rotated(-angle) if kind == "blade" or kind == "ink" else point
 	if kind == "blade": p.y *= 2.5
 	if kind == "ink": p.y *= 1.55

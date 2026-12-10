@@ -4,8 +4,10 @@ signal layer_dropped(source: String, target: String, above: bool)
 signal layer_parent_dropped(source: String, target: String)
 signal rename_requested(id: String)
 signal menu_requested(id: String, at: Vector2)
+signal opaque_requested(id: String)
 
 var hierarchy := true
+var select_alpha := false
 var drop_y := -1.0
 var drop_region := Rect2()
 var drag_source := ""
@@ -20,6 +22,11 @@ func track_drag(event: InputEvent) -> void:
 		var item := get_item_at_position(event.position)
 		if item != null and get_button_id_at_position(event.position) < 0:
 			var id := str(item.get_metadata(0))
+			if select_alpha and event.button_index == MOUSE_BUTTON_LEFT and event.ctrl_pressed and not item.get_meta("reference", false):
+				clear_drag()
+				opaque_requested.emit.call_deferred(id)
+				accept_event()
+				return
 			if event.button_index == MOUSE_BUTTON_RIGHT:
 				menu_requested.emit(id, event.global_position)
 				accept_event()
@@ -32,7 +39,8 @@ func track_drag(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed:
 			var slot := drop_slot(event.position)
-			if not slot.is_empty() and get_button_id_at_position(event.position) < 0:
+			var row := get_item_at_position(event.position)
+			if not slot.is_empty() and row != null and not row.get_meta("locked", false) and get_button_id_at_position(event.position) < 0:
 				drag_source = slot.id
 				drag_start = event.position
 		else:
@@ -64,7 +72,7 @@ func drop_slot(at_position: Vector2) -> Dictionary:
 	if not Rect2(Vector2.ZERO, size).has_point(at_position) or get_root() == null: return {}
 	if hierarchy:
 		var target := get_item_at_position(at_position)
-		if target == null: return {}
+		if target == null or target.get_meta("reference", false): return {}
 		var area := get_item_area_rect(target)
 		var ratio := (at_position.y - area.position.y) / maxf(area.size.y, 1.0)
 		if ratio >= 0.25 and ratio <= 0.75:
@@ -75,6 +83,7 @@ func drop_slot(at_position: Vector2) -> Dictionary:
 	var last := {}
 	while item != null:
 		var row := get_item_area_rect(item)
+		if item.get_meta("reference", false): return {}
 		if at_position.y < row.end.y:
 			var above := at_position.y < row.get_center().y
 			return {"id": str(item.get_metadata(0)), "above": above, "y": row.position.y if above else row.end.y}

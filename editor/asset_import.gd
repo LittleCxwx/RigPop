@@ -90,6 +90,7 @@ func apply_psd(path: String, _reader: RefCounted, chosen: Array, rig: String) ->
 	app.doc.restore(candidate.snapshot())
 	app.doc.path = ""
 	app.active_template = ""
+	app.references.selected = ""
 	app.selected = str(model.parts[0].id)
 	app.action_id = str(model.actions[0].id)
 	app.frame = 0
@@ -143,6 +144,7 @@ func append_psd_layers(path: String, all_layers: Array, chosen: Array) -> void:
 	settings.imports = records
 	app.doc.model.modules["import.psd"] = settings
 	app.doc.refresh_textures()
+	app.references.selected = ""
 	app.selected = reference.id
 	app.commit_change("添加 PSD 图层")
 	app.refresh_all()
@@ -197,6 +199,7 @@ func accept_image(path: String) -> void:
 			app.frame = 0
 		app.doc.refresh_textures()
 		app.commit_change("导入图片")
+		app.references.selected = ""
 		app.selected = id
 		app.refresh_all()
 		dialog.queue_free())

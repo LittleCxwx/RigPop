@@ -7,6 +7,7 @@ const Glue = preload("res://core/accessory_glue.gd")
 const ArtMesh = preload("res://core/art_mesh.gd")
 const LayerStyle = preload("res://core/layer_style.gd")
 const CompositeShader = preload("res://runtime/shared/layer_composite.gdshader")
+const DirectShader = preload("res://runtime/shared/layer_direct.gdshader")
 const ShadowShader = preload("res://runtime/shared/layer_shadow.gdshader")
 
 var model: Dictionary = {}
@@ -21,6 +22,7 @@ var playing := false
 var clock := 0.0
 var show_effects := true
 var force_nearest := false
+var force_linear := false
 var secondary := Secondary.new()
 var drawn_effects: Array[Dictionary] = []
 var live_effects: Array[Dictionary] = []
@@ -292,14 +294,14 @@ func draw_art(output: Node2D, texture: Texture2D, part: Dictionary, tint := Colo
 
 func _draw() -> void:
 	var smooth: bool = model.get("modules", {}).get("rigpop.art", {}).get("texture_filter", "nearest") == "linear"
-	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR if smooth and not force_nearest else CanvasItem.TEXTURE_FILTER_NEAREST
+	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR if (smooth or force_linear) and not force_nearest else CanvasItem.TEXTURE_FILTER_NEAREST
 	var transforms := pose_transforms()
 	var styled := false
 	for part in model.get("parts", []):
-		if transforms.has(part.id) and LayerStyle.active(part.get("appearance", {})):
+		if transforms.has(part.id) and (part.has("mask") or LayerStyle.active(part.get("appearance", {}))):
 			styled = true
 			break
-	var grid := pixel_grid_enabled()
+	var grid := pixel_grid_enabled() and not force_linear
 	var compose := (grid or styled) and not transforms.is_empty()
 	if compose:
 		var bounds := pixel_bounds(transforms)
@@ -312,7 +314,7 @@ func _draw() -> void:
 			pixel_display.position = bounds.position
 			pixel_display.texture_filter = pixel_art.texture_filter
 			pixel_transforms = transforms
-			if styled: prepare_composition(transforms)
+			if styled: prepare_composition(transforms, pixel_art)
 			else: hide_composition()
 			pixel_art.queue_redraw()
 			pixel_display.show()
@@ -320,6 +322,8 @@ func _draw() -> void:
 	if not compose:
 		pixel_display.hide()
 		pixel_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		if styled: prepare_composition(transforms, self)
+		else: hide_composition()
 		draw_scene(self, transforms)
 
 func pixel_bounds(transforms: Dictionary) -> Rect2:
@@ -355,7 +359,7 @@ func pixel_bounds(transforms: Dictionary) -> Rect2:
 	return Rect2(start, bounds.end.ceil() - start)
 
 func draw_scene(output: Node2D, transforms: Dictionary) -> void:
-	if output == pixel_art and is_instance_valid(front_effects) and front_effects.visible:
+	if is_instance_valid(front_effects) and front_effects.get_parent() == output and front_effects.visible:
 		draw_effects(output, true)
 		return
 	var clip := Character.find_action(model, action_id)
@@ -391,14 +395,18 @@ func hide_composition() -> void:
 	if is_instance_valid(prop_layer): prop_layer.hide()
 	if is_instance_valid(front_effects): front_effects.hide()
 
-func prepare_composition(transforms: Dictionary) -> void:
+func prepare_composition(transforms: Dictionary, output: Node2D) -> void:
 	if front_effects == null:
 		prop_layer = Node2D.new()
-		pixel_art.add_child(prop_layer)
+		output.add_child(prop_layer)
 		prop_layer.draw.connect(func() -> void: prop_draw.call(prop_layer))
 		front_effects = Node2D.new()
-		pixel_art.add_child(front_effects)
+		output.add_child(front_effects)
 		front_effects.draw.connect(draw_effects.bind(front_effects, false))
+	elif front_effects.get_parent() != output:
+		prop_layer.reparent(output, false)
+		front_effects.reparent(output, false)
+		for slot in styled_layers: slot.group.reparent(output, false)
 	hide_composition()
 	var clip := Character.find_action(model, action_id)
 	var overlay := Character.find_action(model, overlay_id)
@@ -408,7 +416,7 @@ func prepare_composition(transforms: Dictionary) -> void:
 		if part.id in prop_hands: continue
 		var art := resolve_layer(part, clip, overlay, transforms)
 		if art.is_empty(): continue
-		assign_composition(index, art, index + 1)
+		assign_composition(output, index, art, index + 1)
 		index += 1
 	if prop_draw.is_valid():
 		prop_layer.z_index = index + 1
@@ -418,16 +426,16 @@ func prepare_composition(transforms: Dictionary) -> void:
 			if not part.id in prop_hands: continue
 			var art := resolve_layer(part, clip, overlay, transforms, 0.63)
 			if art.is_empty(): continue
-			assign_composition(index, art, index + 2)
+			assign_composition(output, index, art, index + 2)
 			index += 1
 	front_effects.z_index = index + 3
 	front_effects.show()
 	front_effects.queue_redraw()
 
-func assign_composition(index: int, art: Dictionary, order: int) -> void:
+func assign_composition(output: Node2D, index: int, art: Dictionary, order: int) -> void:
 	if index == styled_layers.size():
 		var group := Node2D.new()
-		pixel_art.add_child(group)
+		output.add_child(group)
 		var shadow := Node2D.new()
 		var shadow_material := ShaderMaterial.new()
 		shadow_material.shader = ShadowShader
@@ -439,7 +447,6 @@ func assign_composition(index: int, art: Dictionary, order: int) -> void:
 		var layer := Node2D.new()
 		group.add_child(layer)
 		var material := ShaderMaterial.new()
-		material.shader = CompositeShader
 		styled_layers.append({"group": group, "shadow": shadow, "copy": copy, "layer": layer, "material": material})
 		layer.draw.connect(draw_composited_art.bind(index))
 		shadow.draw.connect(draw_layer_shadow.bind(index))
@@ -450,13 +457,21 @@ func assign_composition(index: int, art: Dictionary, order: int) -> void:
 	var alpha := float(style.get("opacity", 1.0))
 	var mode := LayerStyle.BLENDS.keys().find(style.get("blend", "normal"))
 	var filter := LayerStyle.FILTERS.keys().find(style.get("filter", "none"))
-	var uses_shader := mode > 0 or filter > 0 or alpha < 1.0
-	slot.copy.visible = uses_shader
+	var mask: Texture2D = textures.get(art.part.get("mask", ""))
+	var isolated := output == pixel_art
+	var uses_shader := (isolated and mode > 0) or filter > 0 or alpha < 1.0 or mask != null
+	slot.copy.visible = uses_shader and isolated
 	slot.layer.material = slot.material if uses_shader else null
 	if uses_shader:
-		slot.material.set_shader_parameter("mode", mode)
+		var shader: Shader = CompositeShader if isolated else DirectShader
+		if slot.material.shader != shader: slot.material.shader = shader
+		if isolated: slot.material.set_shader_parameter("mode", mode)
 		slot.material.set_shader_parameter("adjustment", filter)
 		slot.material.set_shader_parameter("opacity", alpha)
+		slot.material.set_shader_parameter("has_mask", mask != null)
+		slot.material.set_shader_parameter("layer_mask", mask)
+	slot.shadow.material.set_shader_parameter("has_mask", mask != null)
+	slot.shadow.material.set_shader_parameter("layer_mask", mask)
 	slot.shadow.visible = style.get("shadow", {}).get("enabled", false) and alpha > 0.0
 	slot.shadow.queue_redraw()
 	slot.group.show()

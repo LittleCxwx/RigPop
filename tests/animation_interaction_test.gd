@@ -395,6 +395,7 @@ func run() -> void:
 	expect(player.play("idle") and player.active.size() == 1 and player.layers().is_empty(), "full-body replacement clears conflicting overlays")
 	var character: CharacterBody2D = app.game_world.player
 	character.set_physics_process(false)
+	model.game.role = "player"
 	character.configure(model, app.doc.textures)
 	character.enabled = true
 	character.router.feed("D", true, 0)

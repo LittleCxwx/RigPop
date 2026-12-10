@@ -5,6 +5,7 @@ const Character = preload("res://core/character.gd")
 var model: Dictionary = {}
 var images: Dictionary = {}
 var textures: Dictionary = {}
+var reference_art: Dictionary = {}
 var sources: Dictionary = {}
 var path := ""
 var saved_fingerprint := ""
@@ -22,12 +23,13 @@ func snapshot() -> Dictionary:
 	var art := {}
 	for key in images:
 		art[key] = images[key].save_png_to_buffer()
-	return {"model": model.duplicate(true), "art": art, "sources": sources.duplicate(), "path": path}
+	return {"model": model.duplicate(true), "art": art, "reference_art": reference_art.duplicate(), "sources": sources.duplicate(), "path": path}
 
 func restore(state: Dictionary) -> void:
 	model = state.model.duplicate(true)
 	path = str(state.get("path", ""))
 	sources = state.get("sources", {}).duplicate()
+	reference_art = state.get("reference_art", {}).duplicate()
 	images.clear()
 	for key in state.art:
 		var img := Image.new()
@@ -40,10 +42,16 @@ func refresh_textures() -> void:
 	for key in images:
 		textures[key] = ImageTexture.create_from_image(images[key])
 
+static func reference_asset(image: Image, png: PackedByteArray) -> Dictionary:
+	# Immutable references share the same texture and PNG across undo snapshots.
+	return {"texture": ImageTexture.create_from_image(image), "png": png, "digest": hash(png)}
+
 func fingerprint() -> String:
 	var parts := JSON.stringify(model)
 	for key in images:
 		parts += str(key) + str(hash(images[key].get_data()))
+	for key in reference_art:
+		parts += str(key) + str(reference_art[key].digest)
 	return parts.sha256_text()
 
 func dirty() -> bool:
@@ -76,18 +84,25 @@ func save_to(directory: String, include_sources: bool = true) -> String:
 	else:
 		for record in psd_records(disk_model):
 			if record is Dictionary: record.erase("source_file")
+		disk_model.erase("references")
+		for part in disk_model.parts: part.erase("locked")
 	var mapping := {}
 	var required := {}
-	for p in model.parts: required[p.asset] = true
+	for p in model.parts:
+		required[p.asset] = true
+		if p.has("mask"): required[p.mask] = true
 	for clip in model.actions:
 		for keys in clip.tracks.values():
 			for key in keys:
 				if key.has("asset"): required[key.asset] = true
+	for reference in disk_model.get("references", []):
+		if not reference_art.has(reference.asset): return "缺少参考图片：" + str(reference.asset)
+		required[reference.asset] = true
 	for key in required:
-		if not images.has(key): return "缺少素材：" + str(key)
-	for key in images:
-		if not required.has(key): continue
-		var bytes: PackedByteArray = images[key].save_png_to_buffer()
+		var bytes: PackedByteArray
+		if images.has(key): bytes = images[key].save_png_to_buffer()
+		elif reference_art.has(key): bytes = reference_art[key].png
+		else: return "缺少素材：" + str(key)
 		var relative := "assets/%s_%s.png" % [str(key).sha256_text().left(8), bytes.hex_encode().sha256_text().left(20)]
 		var f := FileAccess.open(directory.path_join(relative), FileAccess.WRITE)
 		if f == null:
@@ -98,6 +113,8 @@ func save_to(directory: String, include_sources: bool = true) -> String:
 	for p in disk_model.parts:
 		if mapping.has(p.asset):
 			p.asset = mapping[p.asset]
+		if p.has("mask"): p.mask = mapping[p.mask]
+	for reference in disk_model.get("references", []): reference.asset = mapping[reference.asset]
 	for clip in disk_model.actions:
 		for keys in clip.tracks.values():
 			for key in keys:
@@ -130,6 +147,7 @@ func open_file(file_path: String) -> String:
 	var assets: Array = []
 	for p in parser.data.parts:
 		assets.append(p.asset)
+		if p.has("mask"): assets.append(p.mask)
 	for clip in parser.data.actions:
 		for keys in clip.tracks.values():
 			for key in keys:
@@ -159,9 +177,18 @@ func open_file(file_path: String) -> String:
 		var source_path := file_path.get_base_dir().path_join(source_key)
 		if not FileAccess.file_exists(source_path): return "PSD 源文件缺失：" + source_key
 		next_sources[source_key] = FileAccess.get_file_as_bytes(source_path)
+	var next_references := {}
+	for reference in parser.data.get("references", []):
+		if next_references.has(reference.asset): continue
+		var bytes := FileAccess.get_file_as_bytes(file_path.get_base_dir().path_join(reference.asset))
+		var image := Image.new()
+		if image.load_png_from_buffer(bytes) != OK or image.is_empty(): return "参考图片缺失或无法读取：" + str(reference.asset)
+		if image.get_width() > 4096 or image.get_height() > 4096: return "参考图片超过 4096 像素上限"
+		next_references[reference.asset] = reference_asset(image, bytes)
 	model = parser.data
 	images = next_images
 	sources = next_sources
+	reference_art = next_references
 	path = file_path.get_base_dir()
 	refresh_textures()
 	saved_fingerprint = fingerprint()

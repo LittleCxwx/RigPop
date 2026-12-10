@@ -84,7 +84,7 @@ func _gui_input(event: InputEvent) -> void:
 			if event.position.y >= HEADER and index >= 0 and index < model.get("parts", []).size():
 				var id: String = model.parts[index].id
 				track_selected.emit(id)
-				if event.position.x >= NAME_WIDTH:
+				if event.position.x >= NAME_WIDTH and not model.parts[index].get("locked", false):
 					var target := frame_at(event.position.x)
 					var center := Vector2(NAME_WIDTH + (target + 0.5) * cell, HEADER + (index + 0.5) * row_height)
 					for key in clip.get("tracks", {}).get(id, []):

@@ -651,7 +651,9 @@ func _run() -> void:
 	app.doc.images[app.current_asset(head)].set_pixel(1, 1, Color.RED)
 	expect(not app.doc.images[head.asset].get_pixel(1, 1).is_equal_approx(Color.RED), "frame edit leaves base asset intact")
 	app.new_character("traveler")
+	app.doc.model.game.role = "player"
 	app.set_mode(2)
+	app.game_keyboard = true
 	await process_frame
 	var world: Node2D = app.game_world
 	app.game_container.grab_focus()
@@ -669,6 +671,128 @@ func _run() -> void:
 	world.player.router.feed("D", true, 0)
 	world.clear_input()
 	expect(world.player.router.movement() == Vector2.ZERO, "game focus state cleared")
+	var actor: CharacterBody2D = world.player
+	var outline_toggle: CheckBox
+	var shape_picker: OptionButton
+	for item in app.inspector.get_children():
+		if item is CheckBox and item.text == "显示碰撞轮廓": outline_toggle = item
+		if item is OptionButton and item.item_count == 3 and item.get_item_metadata(0) == "circle": shape_picker = item
+	expect(outline_toggle != null and shape_picker != null, "collision preview controls appear for the player")
+	if outline_toggle != null:
+		outline_toggle.button_pressed = true
+		expect(world.collision_visible() and actor.collision_outline().size() == 64, "legacy radius is visible as a circle")
+	if shape_picker != null:
+		shape_picker.select(1)
+		shape_picker.item_selected.emit(1)
+		await process_frame
+	var rectangle: CollisionShape2D = actor.get_node("Collision")
+	expect(rectangle.shape is RectangleShape2D and actor.collision_outline().size() == 4, "shape picker installs a rectangular collider")
+	app.doc.model.game.collision = {"shape": "rectangle", "size": [24, 40], "offset": [0, -2]}
+	world.configure(app.doc.model, app.doc.textures)
+	actor.position = Vector2(166, 185)
+	for i in 20:
+		actor.enabled = true
+		actor.router.feed("W", true, 0)
+		await physics_frame
+	expect(rectangle.position == Vector2(0, -2) and rectangle.shape.size == Vector2(24, 40)
+		and absf(actor.position.y - 174.0) < 0.75, "rectangle dimensions and offset determine where movement stops")
+	app.rebuild_inspector()
+	for item in app.inspector.get_children():
+		if item is OptionButton and item.item_count == 3 and item.get_item_metadata(0) == "circle":
+			item.select(2)
+			item.item_selected.emit(2)
+			break
+	await process_frame
+	await process_frame
+	var editor: Control
+	for item in app.inspector.get_children():
+		if item.has_signal("polygon_changed"): editor = item
+	expect(editor != null, "polygon choice exposes the vertex editor")
+	if editor != null:
+		var first: Vector2 = editor.points[0]
+		var press_vertex := InputEventMouseButton.new()
+		press_vertex.button_index = MOUSE_BUTTON_LEFT
+		press_vertex.pressed = true
+		press_vertex.position = editor.canvas_point(first)
+		editor._gui_input(press_vertex)
+		var drag_vertex := InputEventMouseMotion.new()
+		drag_vertex.position = press_vertex.position + Vector2(0, -8)
+		editor._gui_input(drag_vertex)
+		press_vertex.pressed = false
+		press_vertex.position = drag_vertex.position
+		editor._gui_input(press_vertex)
+		expect(editor.points[0].y < first.y and actor.collision_outline()[0].y < first.y,
+			"dragging a vertex updates the runtime polygon")
+		press_vertex.pressed = true
+		press_vertex.double_click = true
+		press_vertex.position = editor.canvas_point(editor.points[0].lerp(editor.points[1], 0.5))
+		editor._gui_input(press_vertex)
+		expect(editor.points.size() == 5, "double-click adds a polygon vertex on an edge")
+		press_vertex.button_index = MOUSE_BUTTON_RIGHT
+		press_vertex.double_click = false
+		press_vertex.position = editor.canvas_point(editor.points[1])
+		editor._gui_input(press_vertex)
+		expect(editor.points.size() == 4, "right-click removes the added polygon vertex")
+	var concave := [[-12, -10], [12, -10], [12, 0], [0, 0], [0, 10], [-12, 10]]
+	app.doc.model.game.collision = {"shape": "polygon", "points": concave, "offset": [2, 3]}
+	world.configure(app.doc.model, app.doc.textures)
+	await physics_frame
+	var polygon: CollisionPolygon2D = actor.get_node("CollisionPolygon")
+	expect(rectangle.disabled and not polygon.disabled and polygon.position == Vector2(2, 3)
+		and actor.collision_outline()[0] == Vector2(-10, -7)
+		and PhysicsServer2D.body_get_shape_count(actor.get_rid()) > 1,
+		"concave polygon uses real solid pieces and the outline follows its offset")
+	app.doc.model.game.collision.points = [[-3, -3], [3, 3], [-3, 3], [3, -3]]
+	expect(not Character.validate(app.doc.model).is_empty(), "collision validation rejects self-crossing polygons")
+	app.doc.model.game.collision.points = concave
+	if DisplayServer.get_name() != "headless":
+		await process_frame
+		await RenderingServer.frame_post_draw
+		var visible_preview: Image = app.game_viewport.get_texture().get_image()
+		world.show_collision(false)
+		await process_frame
+		await RenderingServer.frame_post_draw
+		var hidden_preview: Image = app.game_viewport.get_texture().get_image()
+		expect(visible_preview.get_data() != hidden_preview.get_data(), "collision toggle changes pixels in the game viewport")
+	world.show_collision(false)
+	var key := InputEventKey.new()
+	key.keycode = KEY_RIGHT
+	key.pressed = true
+	app.doc.model.game.input_preset = "arrows"
+	world.configure(app.doc.model, app.doc.textures)
+	actor.enabled = true
+	actor._input(key)
+	expect(actor.router.movement() == Vector2.RIGHT, "arrow-key preset routes Godot key names")
+	expect(actor.router.bindings.filter(func(binding: Dictionary) -> bool: return binding.key == "Space").is_empty(),
+		"movement preset leaves Space free without a jump clip")
+	app.doc.model.game.role = "npc"
+	var leap := Character.action("leap_test", "跳劈", 12)
+	leap.fps = 12
+	leap.game_motion = {"enabled": true, "x": 48.0, "height": 30.0, "curve": "smooth"}
+	app.doc.model.actions.append(leap)
+	world.configure(app.doc.model, app.doc.textures)
+	world.set_map(2)
+	actor._input(key)
+	expect(actor.router.bindings.is_empty() and actor.router.held.is_empty(), "NPC ignores local player input")
+	var spawn := actor.position
+	expect(actor.execute("leap_test"), "NPC action can be played explicitly")
+	for i in 30: await physics_frame
+	expect(actor.position.x > spawn.x + 12 and actor.view.position.y < -24
+		and is_equal_approx(actor.position.y, spawn.y), "action moves the body while lifting only the rendering")
+	for i in 36: await physics_frame
+	expect(absf(actor.position.x - spawn.x - 48) < 0.1 and is_zero_approx(actor.view.position.y), "action reaches its authored end and lands")
+	var npc_package := Exporter.export_package(app.doc, output, "Godot")
+	var npc_manifest: Variant = JSON.parse_string(FileAccess.get_file_as_string(npc_package.path.path_join("manifest.json")))
+	expect(npc_package.error.is_empty() and npc_manifest is Dictionary and npc_manifest.actor_role == "npc"
+		and 'groups=["rigpop_npc"]' in FileAccess.get_file_as_string(npc_package.path.path_join(npc_manifest.entry_scene)),
+		"Godot NPC package includes its identity and scene group")
+	var npc_scene := FileAccess.get_file_as_string(npc_package.path.path_join(npc_manifest.entry_scene))
+	expect('type="CollisionPolygon2D"' in npc_scene and "polygon = PackedVector2Array(" in npc_scene
+		and "position = Vector2(2, 3)" in npc_scene, "exported scene includes the authored polygon and offset")
+	app.doc.model.game.role = "prop"
+	world.configure(app.doc.model, app.doc.textures)
+	await process_frame
+	expect(rectangle.disabled and polygon.disabled and actor.router.bindings.is_empty(), "scene property defaults to no collision or local input")
 	app.new_character("traveler")
 	app.set_mode(0)
 	app.seek(0)

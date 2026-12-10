@@ -178,15 +178,26 @@ func build_library(parent: Node) -> void:
 	app.tree.layer_parent_dropped.connect(app.bind_layer)
 	app.tree.rename_requested.connect(app.rename_layer)
 	app.tree.menu_requested.connect(app.show_layer_menu)
+	app.tree.opaque_requested.connect(app.select_layer_pixels)
 	app.tree.add_theme_constant_override("item_margin", 16)
 	app.tree.add_theme_constant_override("draw_relationship_lines", 1)
 	app.tree.custom_minimum_size.y = 120
 	app.tree.hide_root = true
 	app.tree.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	app.tree.button_clicked.connect(func(item: TreeItem, _column: int, _id: int, mouse: int) -> void:
+	app.tree.button_clicked.connect(func(item: TreeItem, _column: int, button_id: int, mouse: int) -> void:
 		if mouse != MOUSE_BUTTON_LEFT: return
-		var part := Character.find_part(app.doc.model, str(item.get_metadata(0)))
+		var id := str(item.get_metadata(0))
+		if item.get_meta("reference", false):
+			app.references.toggle_visibility.call_deferred(id)
+			return
+		if button_id == 2:
+			app.toggle_layer_lock.call_deferred(id)
+			return
+		var part := Character.find_part(app.doc.model, id)
 		if part.is_empty(): return
+		if button_id == 1:
+			app.toggle_layer_mask.call_deferred(str(part.id))
+			return
 		app.edit("切换可见性", func() -> void: part.visible = not part.visible)
 		app.rebuild_tree.call_deferred()
 		app.rebuild_inspector.call_deferred())
@@ -207,12 +218,14 @@ func build_library(parent: Node) -> void:
 	import_menu.get_popup().add_item("图片 / 图集", 0)
 	import_menu.get_popup().add_item("添加 PSD 图层", 1)
 	import_menu.get_popup().add_item("导入桌宠工程", 2)
+	import_menu.get_popup().add_item("参考图片…", 3)
 	var on_import := func(id: int) -> void:
 		app.flush_field()
 		match id:
 			0: app.asset_import.import_image()
 			1: app.asset_import.import_psd(true)
 			2: app.choose_pet_project()
+			3: app.references.choose_file()
 	import_menu.get_popup().id_pressed.connect(on_import)
 	col.add_child(import_menu)
 	app.controls.action_row(col, "控制绑定", "keys", app.show_controls)
@@ -264,10 +277,6 @@ func build_workspace(parent: Node) -> void:
 		if app.stage.mesh_mode and app.mode == 0: app.inspector_panel.show_page("网格")
 		else: app.rebuild_inspector()
 		app.stage.queue_redraw())
-	var onion = app.controls.tool_button(rig_tools, "eye", "洋葱皮：叠加显示上一帧", func() -> void:
-		app.stage.onion = not app.stage.onion
-		app.update_canvas())
-	onion.toggle_mode = true
 	app.controls.tool_button(rig_tools, "flip", "镜像预览", func() -> void:
 		app.stage.view.mirrored = not app.stage.view.mirrored
 		app.stage.view.queue_redraw())
@@ -343,8 +352,15 @@ func build_workspace(parent: Node) -> void:
 	app.pixel.stroke_finished.connect(app.finish_pixel_stroke)
 	app.pixel.layer_move_started.connect(func() -> void: app.playing = false; app.begin_change())
 	app.pixel.layer_moved.connect(app.drag_paint_layer)
-	app.pixel.layer_move_finished.connect(func() -> void: app.commit_change("移动图层"))
+	app.pixel.reference_scaled.connect(app.scale_paint_reference)
+	app.pixel.layer_move_finished.connect(func() -> void:
+		var reference_active: bool = not app.references.selected.is_empty()
+		app.commit_change("变换参考图" if reference_active else "移动图层")
+		if reference_active: app.rebuild_inspector())
 	app.pixel.image_changed.connect(app.refresh_pixel_stroke)
+	app.pixel.transform_applied.connect(app.apply_pixel_transform)
+	app.pixel.transform_changed.connect(func() -> void: app.rebuild_inspector.call_deferred())
+	app.pixel.transform_rejected.connect(func() -> void: app.notify("选区没有可变换内容，或变换后画布超过 4096 px。", true))
 	app.pixel.zoom_changed.connect(app.update_paint_label)
 	app.pixel.color_picked.connect(app.inspector_panel.sync_paint_colors)
 	app.pixel.brush_size_changed.connect(app.inspector_panel.sync_brush_size)
@@ -361,18 +377,17 @@ func build_workspace(parent: Node) -> void:
 
 	app.game_viewport = SubViewport.new()
 	app.game_viewport.size = Vector2i(640, 400)
+	app.game_viewport.msaa_2d = Viewport.MSAA_2X
 	app.game_viewport.handle_input_locally = true
 	app.game_container.add_child(app.game_viewport)
 	app.game_world = load("res://runtime/game/world.tscn").instantiate()
 	app.game_viewport.add_child(app.game_world)
 	build_canvas_tools(canvas_row)
 
-func build_paint_background(row: HBoxContainer) -> void:
+func build_onion_controls(row: HBoxContainer) -> void:
 	var group := HBoxContainer.new()
-	group.add_theme_constant_override("separation", 4)
 	row.add_child(group)
-	app.paint_background_controls = group
-	divider(group)
+	app.onion_tools = group
 	var onion: Button = app.controls.tool_button(group, "eye", "洋葱皮 · 显示相邻帧", func() -> void:
 		app.pixel.onion = not app.pixel.onion
 		app.pixel.update_onion(app.playing))
@@ -401,6 +416,13 @@ func build_paint_background(row: HBoxContainer) -> void:
 		app.pixel.onion = app.pixel.onion_previous or app.pixel.onion_next
 		onion.set_pressed_no_signal(app.pixel.onion)
 		app.pixel.update_onion(app.playing))
+
+func build_paint_background(row: HBoxContainer) -> void:
+	var group := HBoxContainer.new()
+	group.add_theme_constant_override("separation", 4)
+	row.add_child(group)
+	app.paint_background_controls = group
+	divider(group)
 
 	var path: String = app.data_root.path_join("paint-board.cfg")
 	var config := ConfigFile.new()
@@ -465,7 +487,10 @@ func build_canvas_tools(parent: HBoxContainer) -> void:
 		"marquee": shared.marquee, "lasso": shared.lasso, "hand": shared.hand}, app.stage.set_tool, app.stage.tool_changed, "move")
 	build_tool_buttons(app.pixel_tools, {"move": "移动图层或选区（V）", "marquee": shared.marquee,
 		"lasso": shared.lasso, "hand": shared.hand, "pencil": "铅笔（B）", "eraser": "橡皮擦（E）",
-		"smudge": "涂抹（U）", "fill": "填充（G）", "picker": "取色（I）"}, app.pixel.set_tool, app.pixel.tool_shortcut, "pencil")
+		"smudge": "涂抹（U）", "fill": "填充（G）", "picker": "取色（I）",
+		"shape": "形状 · 右键选择空心或实心矩形、圆形"}, app.pixel.set_tool, app.pixel.tool_shortcut, "pencil")
+	var transform: Button = app.controls.tool_button(app.pixel_tools, "fit", "自由变换（Ctrl+T 或 Ctrl+Alt+T）", app.start_pixel_transform)
+	transform.custom_minimum_size = Vector2(29, 29)
 
 func build_tool_buttons(column: Control, tools: Dictionary, choose: Callable, changed: Signal, current: String) -> void:
 	column.add_theme_constant_override("separation", 3)
@@ -480,9 +505,25 @@ func build_tool_buttons(column: Control, tools: Dictionary, choose: Callable, ch
 		button.add_theme_stylebox_override("hover_pressed", ThemeKit.flat(ThemeKit.SELECT, 4, ThemeKit.INK_2, 3, 3))
 		button.set_pressed_no_signal(id == current)
 		buttons[id] = button
+		if id == "shape": attach_shape_menu(button)
 	changed.connect(func(id: String) -> void:
 		for tool in buttons:
 			buttons[tool].set_pressed_no_signal(tool == id))
+
+func attach_shape_menu(button: Button) -> void:
+	var menu := PopupMenu.new()
+	button.add_child(menu)
+	for title in ["空心矩形", "实心矩形", "空心圆形", "实心圆形"]:
+		menu.add_radio_check_item(title)
+	menu.id_pressed.connect(func(id: int) -> void:
+		app.pixel.shape_kind = id
+		app.pixel.set_tool("shape"))
+	button.gui_input.connect(func(event: InputEvent) -> void:
+		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_RIGHT and event.pressed:
+			for i in menu.item_count: menu.set_item_checked(i, i == app.pixel.shape_kind)
+			menu.position = Vector2i(button.get_global_rect().position + Vector2(button.size.x, 0))
+			menu.popup()
+			button.accept_event())
 
 # --- 右栏：属性检查器 ---------------------------------------------------
 
@@ -578,6 +619,11 @@ func build_timeline(parent: Node) -> void:
 	key_toggle.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	key_toggle.tooltip_text = "开启后，旋转、移动、网格顶点与分段弯曲写入当前帧。关闭时修改基础姿势。"
 	app.controls.tool_button(bar, "keyplus", "插入当前部件关键帧", app.insert_key)
+	app.rig_onion_button = app.controls.tool_button(bar, "eye", "洋葱皮：显示上一帧", func() -> void:
+		app.stage.onion = not app.stage.onion
+		app.update_canvas())
+	app.rig_onion_button.toggle_mode = true
+	build_onion_controls(bar)
 
 	for child in bar.get_children():
 		if child is Button:
