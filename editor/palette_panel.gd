@@ -11,9 +11,19 @@ var custom_name := ""
 func _init(editor: Control) -> void:
 	app = editor
 
+func active_colors() -> Array:
+	var colors: Array = app.doc.model.palette
+	# 旧模板的默认色样仅在显示时替换，打开旧工程不产生脏标记。
+	if colors in [
+		["263642", "f3f5ef", "8ecfbe", "4a9f91", "f18b80", "bcca82", "e8bd78", "9296b0"],
+		["303447", "f5f1ea", "d9d4e3", "f1b4a8", "9779ce", "655493", "b6cfc9", "e5b777"],
+		["262536", "f0ad67", "cf7851", "ffe2a7", "ec826c", "8aead0", "ffe17f", "535c72"]]:
+		return PaletteLibrary.PRESETS["Sweetie 16"]
+	return colors
+
 func build(parent: VBoxContainer) -> void:
 	var id: int = app.doc.get_instance_id()
-	var colors: Array = app.doc.model.palette
+	var colors: Array = active_colors()
 	if document != id:
 		document = id
 		selected = -1
@@ -70,10 +80,11 @@ func build_picker(parent: Node, colors: Array, custom: Dictionary) -> void:
 	var picker := OptionButton.new()
 	picker.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	picker.fit_to_longest_item = false
-	picker.add_item("当前工程色板")
+	picker.name = "SwatchLibrary"
+	picker.clip_text = true
 	picker.tooltip_text = "切换工程的色样。已绘制的像素保留原色。"
 	row.add_child(picker)
-	var active := 0
+	var active := -1
 	picker.add_separator("像素与复古")
 	for name in PaletteLibrary.PRESETS:
 		if name == "基础 RGB / CMY": picker.add_separator("通用绘画")
@@ -89,9 +100,9 @@ func build_picker(parent: Node, colors: Array, custom: Dictionary) -> void:
 			var palette: Array = custom[name]
 			picker.add_item("%s · %d 色" % [name, palette.size()])
 			picker.set_item_metadata(picker.item_count - 1, {"colors": palette, "name": name})
-			if colors == palette and (name == custom_name or active == 0): active = picker.item_count - 1
-	picker.set_item_disabled(0, true)
+			if colors == palette and (name == custom_name or active < 0): active = picker.item_count - 1
 	picker.select(active)
+	if active < 0: picker.text = "自定义 · %d 色" % colors.size()
 	var entry: Variant = picker.get_selected_metadata()
 	var active_name := str(entry.get("name", "")) if entry is Dictionary else ""
 	var delete_palette: Button = app.controls.tool_button(row, "trash", "从本机库删除此自定义色板", confirm_remove_custom.bind(active_name))
@@ -108,7 +119,7 @@ func set_colors(colors: Array, action: String) -> void:
 	app.rebuild_inspector.call_deferred()
 
 func add_color() -> void:
-	var colors: Array = app.doc.model.palette.duplicate()
+	var colors: Array = active_colors().duplicate()
 	var color: Color = app.pixel.color
 	for i in colors.size():
 		if Color(colors[i]) == color:
@@ -121,12 +132,12 @@ func add_color() -> void:
 	set_colors(colors, "添加色样")
 
 func replace_selected() -> void:
-	var colors: Array = app.doc.model.palette.duplicate()
+	var colors: Array = active_colors().duplicate()
 	colors[selected] = PaletteLibrary.hex(app.pixel.color)
 	set_colors(colors, "替换色样")
 
 func remove_selected() -> void:
-	var colors: Array = app.doc.model.palette.duplicate()
+	var colors: Array = active_colors().duplicate()
 	colors.remove_at(selected)
 	selected = -1
 	set_colors(colors, "删除色样")
@@ -151,7 +162,7 @@ func show_save() -> void:
 		var title := name.text.strip_edges()
 		if title.is_empty(): return
 		var custom := PaletteLibrary.load_custom(app.data_root)
-		custom[title] = app.doc.model.palette.duplicate()
+		custom[title] = active_colors().duplicate()
 		if write_custom(custom):
 			custom_name = title
 			dialog.queue_free())

@@ -5,8 +5,8 @@ const Store = preload("res://services/project_store.gd")
 const Icons = preload("res://editor/icons.gd")
 const ThemeKit = preload("res://editor/theme.gd")
 
-const INK := Color("32676b")
-const BACKGROUND := Color("eaf5f4")
+const INK := Color("88dece")
+const BACKGROUND := Color("253937")
 
 var app: Control
 var selected := ""
@@ -45,7 +45,7 @@ func append_rows(root: TreeItem) -> void:
 		row.set_tooltip_text(0, "参考图层 · %s" % reference.name)
 		row.set_custom_bg_color(0, BACKGROUND)
 		row.set_custom_color(0, INK if reference.visible else ThemeKit.MUTED)
-		row.add_button(0, Icons.get_icon("eye", 14, INK if reference.visible else ThemeKit.MUTED),
+		row.add_button(0, Icons.get_icon("eye" if reference.visible else "eye_off", 14, INK if reference.visible else ThemeKit.MUTED),
 			0, false, "隐藏参考图" if reference.visible else "显示参考图")
 		if reference.id == selected: row.select(0)
 

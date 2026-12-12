@@ -43,6 +43,8 @@ var shape_kind := 0
 var shape_width := 1
 var shape_end := Vector2i.ZERO
 var paint_button := 0
+var sample_all := true
+var source_images := {}
 var sampling_button := 0
 var sampling_before := Color.WHITE
 var sampling_point := Vector2.INF
@@ -265,6 +267,13 @@ func set_paint_color(primary: bool, value: Color) -> void:
 		else: mask_secondary = Color(gray, gray, gray)
 	elif primary: color = value
 	else: secondary_color = value
+
+func change_color_pair(reset: bool) -> void:
+	var first := get_paint_color(true)
+	set_paint_color(true, Color.BLACK if reset else get_paint_color(false))
+	set_paint_color(false, Color.WHITE if reset else first)
+	color_picked.emit()
+	queue_redraw()
 
 func clear_selection() -> void:
 	selection_shape.clear()
@@ -666,7 +675,7 @@ func draw_layer_outline(output: CanvasItem, outline: PackedVector2Array, offset:
 		draw_selection_edges(output, screen)
 	else:
 		screen.append(screen[0])
-		var ink := ThemeKit.INK if board != null and board_background.get_luminance() >= 0.50 else ThemeKit.PAPER
+		var ink := ThemeKit.CANVAS if board != null and board_background.get_luminance() >= 0.50 else ThemeKit.INK
 		output.draw_polyline(screen, Color(ink, 0.6))
 
 func draw_selection_edges(output: CanvasItem, outline: PackedVector2Array) -> void:
@@ -704,6 +713,8 @@ func _input(event: InputEvent) -> void:
 		var shortcut: String = {KEY_B: "pencil", KEY_E: "eraser", KEY_G: "fill", KEY_I: "picker",
 			KEY_M: "marquee", KEY_L: "lasso", KEY_V: "move", KEY_H: "hand", KEY_U: "smudge"}.get(event.keycode, "")
 		if not shortcut.is_empty(): set_tool(shortcut)
+		elif event.keycode in [KEY_X, KEY_D] and not drawing and free_transform == null:
+			change_color_pair(event.keycode == KEY_D)
 		elif event.keycode in [KEY_BRACKETLEFT, KEY_BRACKETRIGHT] and not drawing:
 			var step := 8 if event.shift_pressed else 1
 			set_active_brush_size(clampi(active_brush_size() + step * (1 if event.keycode == KEY_BRACKETRIGHT else -1), 1, 256))
@@ -773,6 +784,13 @@ func begin_pointer(event: InputEventMouseButton) -> void:
 		return
 	if free_transform != null:
 		if left: begin_transform_drag(event.position)
+		accept_event()
+		return
+	if board != null and sample_all and not mask_paint and (tool == "picker" or (event.alt_pressed and tool not in ["marquee", "lasso", "move"])):
+		sampling_button = event.button_index
+		sampling_before = get_paint_color(left)
+		set_cursor_icon("picker")
+		sample_color(event.position)
 		accept_event()
 		return
 	if left and not active_reference.is_empty() and active_reference.visible:
@@ -873,6 +891,12 @@ func end_pointer(event: InputEventMouseButton) -> void:
 func sample_color(position: Vector2) -> void:
 	sampling_point = position
 	queue_redraw()
+	if board != null and sample_all and not mask_paint and not source_images.is_empty():
+		var sampled: Color = board.sample_visible((position - board_origin()) / zoom, source_images)
+		if sampled.a > 0.0:
+			set_paint_color(sampling_button != MOUSE_BUTTON_RIGHT, sampled)
+			color_picked.emit()
+		return
 	var point := screen_to_layer(position)
 	if not point.is_finite(): return
 	var cell := Vector2i(point.floor())

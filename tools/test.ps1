@@ -9,7 +9,8 @@ $suites = @(
     "run_tests",
     "part_interaction_test",
     "pixel_frames_test",
-    "animation_interaction_test"
+    "animation_interaction_test",
+    "workspace_test"
 )
 
 if (-not (Test-Path -LiteralPath $psdPython)) { throw "Run tools/build.ps1 to prepare the PSD test environment." }

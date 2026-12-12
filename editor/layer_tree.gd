@@ -7,6 +7,7 @@ signal menu_requested(id: String, at: Vector2)
 signal opaque_requested(id: String)
 
 var hierarchy := true
+var filtering := false
 var select_alpha := false
 var drop_y := -1.0
 var drop_region := Rect2()
@@ -37,6 +38,7 @@ func track_drag(event: InputEvent) -> void:
 				accept_event()
 				return
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		if filtering: return
 		if event.pressed:
 			var slot := drop_slot(event.position)
 			var row := get_item_at_position(event.position)
@@ -93,10 +95,10 @@ func drop_slot(at_position: Vector2) -> Dictionary:
 
 func _draw() -> void:
 	if drop_region.has_area():
-		draw_rect(drop_region.intersection(Rect2(Vector2.ZERO, size)), Color("57419b"), false, 1.5)
+		draw_rect(drop_region.intersection(Rect2(Vector2.ZERO, size)), Color("c6adff"), false, 1.5)
 	if drop_y >= 0.0:
 		var y := clampf(drop_y, 1.0, size.y - 1.0)
-		draw_line(Vector2(2, y), Vector2(size.x - 4, y), Color("57419b"), 2.0)
+		draw_line(Vector2(2, y), Vector2(size.x - 4, y), Color("c6adff"), 2.0)
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_MOUSE_EXIT:

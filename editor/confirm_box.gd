@@ -137,9 +137,9 @@ func _style_primary(b: Button) -> void:
 	var ink_text := Color("f6f3fb")
 	for state in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
 		b.add_theme_color_override(state, ink_text)
-	b.add_theme_stylebox_override("normal", ThemeKit.flat(ThemeKit.INK, 3, Color.TRANSPARENT, 13, 5))
-	b.add_theme_stylebox_override("hover", ThemeKit.flat(Color("342e40"), 3, Color.TRANSPARENT, 13, 5))
-	b.add_theme_stylebox_override("pressed", ThemeKit.flat(Color("141019"), 3, Color.TRANSPARENT, 13, 5))
+	b.add_theme_stylebox_override("normal", ThemeKit.flat(ThemeKit.PRIMARY, 5, Color.TRANSPARENT, 13, 5))
+	b.add_theme_stylebox_override("hover", ThemeKit.flat(ThemeKit.PRIMARY_HOVER, 5, Color.TRANSPARENT, 13, 5))
+	b.add_theme_stylebox_override("pressed", ThemeKit.flat(ThemeKit.PRIMARY_DOWN, 5, Color.TRANSPARENT, 13, 5))
 
 func _style_outline(b: Button) -> void:
 	b.add_theme_stylebox_override("normal", ThemeKit.flat(ThemeKit.SURFACE, 3, ThemeKit.LINE_2, 11, 5))

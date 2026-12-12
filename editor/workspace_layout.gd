@@ -9,8 +9,8 @@ const PixelCanvas = preload("res://editor/pixel_canvas.gd")
 const Timeline = preload("res://editor/timeline.gd")
 const Character = preload("res://core/character.gd")
 
-const RAIL_WIDTH := 196
-const INSPECTOR_WIDTH := 268
+const RAIL_WIDTH := 218
+const INSPECTOR_WIDTH := 276
 const MODE_TITLES := ["角色与动作", "像素画板", "游戏试演", "桌宠试演"]
 
 var app: Control
@@ -55,11 +55,11 @@ func build() -> void:
 
 func build_topbar(root: VBoxContainer) -> void:
 	var panel := PanelContainer.new()
-	var style := ThemeKit.flat(ThemeKit.PAPER)
+	var style := ThemeKit.flat(ThemeKit.SURFACE, 0)
 	style.border_width_bottom = 1
 	style.border_color = ThemeKit.LINE
 	panel.add_theme_stylebox_override("panel", style)
-	panel.custom_minimum_size.y = 48
+	panel.custom_minimum_size.y = 50
 	root.add_child(panel)
 
 	var row := HBoxContainer.new()
@@ -81,22 +81,35 @@ func build_topbar(root: VBoxContainer) -> void:
 	brand.add_child(mark)
 	var wordmark = app.controls.label("RigPop", 16, ThemeKit.INK)
 	wordmark.add_theme_font_override("font", ThemeKit.font(ThemeKit.W_TITLE))
-	app.controls.resize_label(wordmark, 120.0)
+	app.controls.resize_label(wordmark)
 	wordmark.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	brand.add_child(wordmark)
 
-	hspace(row, 20)
+	divider(row)
+	var icons := ["person_standing", "pencil", "gamepad_2", "monitor"]
+	var modes := ButtonGroup.new()
 	for i in MODE_TITLES.size():
-		app.mode_buttons.append(app.controls.tab_button(row, MODE_TITLES[i], func() -> void: app.set_mode(i)))
-
-	app.controls.expand(row)
-
+		var tab: Button = app.controls.tab_button(row, MODE_TITLES[i], app.set_mode.bind(i))
+		tab.button_group = modes
+		tab.icon = Icons.get_icon(icons[i], 16)
+		tab.add_theme_constant_override("h_separation", 7)
+		tab.custom_minimum_size.y = 49
+		app.mode_buttons.append(tab)
+	divider(row)
+	app.undo_button = app.controls.tool_button(row, "undo", "撤销  Ctrl+Z", app.undo)
+	app.redo_button = app.controls.tool_button(row, "redo", "重做  Ctrl+Y", app.redo)
+	for child in [app.undo_button, app.redo_button]:
+		child.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	hspace(row, 8)
 	var doc := HBoxContainer.new()
 	doc.add_theme_constant_override("separation", 7)
+	doc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	doc.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(doc)
 	app.title_label = app.controls.label("", 13, ThemeKit.INK_2)
 	app.title_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	app.title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	app.title_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	doc.add_child(app.title_label)
 	app.dirty_dot = app.controls.mark_dot()
 	doc.add_child(app.dirty_dot)
@@ -107,29 +120,25 @@ func build_topbar(root: VBoxContainer) -> void:
 	actions.add_theme_constant_override("separation", 2)
 	actions.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(actions)
-	var open = app.controls.button(actions, "打开", app.open_project)
-	open.tooltip_text = "打开可编辑角色工程"
-	var export = app.controls.button(actions, "导出", app.show_export)
-	export.tooltip_text = "导出 Godot 角色包、桌宠包或工程副本"
+	app.appearance.toggle = app.controls.tool_button(actions, "sun", "", app.appearance.switch_theme)
+	app.appearance.refresh_icon()
+	divider(actions)
+	app.controls.tool_button(actions, "open", "打开可编辑角色工程  Ctrl+O", app.open_project)
+	app.save_button = app.controls.tool_button(actions, "save", "保存工程  Ctrl+S · 另存为  Ctrl+Shift+S", app.save_project)
 	hspace(actions, 6)
-	app.save_button = app.controls.primary_button(actions, "保存", app.save_project)
-	app.save_button.tooltip_text = "保存工程  Ctrl+S"
+	var export = app.controls.primary_button(actions, "导出", app.show_export)
+	export.icon = Icons.get_icon("export", 16, Color.WHITE)
+	export.tooltip_text = "导出 Godot 角色包、桌宠包或工程副本"
 	for child in actions.get_children():
-		if child is Button:
-			child.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-
-	divider(row)
-	app.undo_button = app.controls.tool_button(row, "undo", "撤销  Ctrl+Z", app.undo)
-	app.redo_button = app.controls.tool_button(row, "redo", "重做  Ctrl+Y", app.redo)
-	for child in [app.undo_button, app.redo_button]:
-		child.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		if child is Button: child.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 
 # --- 左栏：角色库、部件层级、导入入口 -----------------------------------
 
 func build_library(parent: Node) -> void:
 	var panel := PanelContainer.new()
 	panel.custom_minimum_size.x = RAIL_WIDTH
-	var style := ThemeKit.flat(ThemeKit.PAPER)
+	app.library_panel = panel
+	var style := ThemeKit.flat(ThemeKit.PAPER, 0)
 	style.border_width_right = 1
 	style.border_color = ThemeKit.LINE
 	panel.add_theme_stylebox_override("panel", style)
@@ -137,12 +146,19 @@ func build_library(parent: Node) -> void:
 
 	var col := VBoxContainer.new()
 	col.add_theme_constant_override("separation", 6)
-	var inset = app.controls.inset(panel, 12, 10, 14, 10)
+	var inset = app.controls.inset(panel, 10, 10, 6, 6)
 	inset.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	inset.add_child(col)
 
-	app.controls.heading(col, "角色库")
+	var library := HBoxContainer.new()
+	library.add_theme_constant_override("separation", 2)
+	col.add_child(library)
+	app.controls.heading(library, "角色库")
+	small_tool(library, "copy", "复制当前角色", app.duplicate_character)
+	small_tool(library, "open", "打开本机存档文件夹", app.open_library_folder)
 	app.library_picker = OptionButton.new()
+	app.library_picker.fit_to_longest_item = false
+	app.library_picker.clip_text = true
 	app.library_picker.custom_minimum_size = Vector2(0, 28)
 	app.library_picker.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	app.library_picker.tooltip_text = "切换内置模板或打开本机工程"
@@ -152,36 +168,46 @@ func build_library(parent: Node) -> void:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 4)
 	col.add_child(row)
-	var fresh = app.controls.outline_button(row, "新建", app.show_new)
+	var fresh = app.controls.outline_button(row, "新建", app.show_new, "new")
 	fresh.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	app.controls.tool_button(row, "copy", "复制当前角色", app.duplicate_character)
-	app.controls.tool_button(row, "open", "打开本机存档文件夹", app.open_library_folder)
-
-	app.controls.gap(col, 8)
+	build_import(row)
+	col.add_child(HSeparator.new())
 
 	var header := HBoxContainer.new()
 	header.add_theme_constant_override("separation", 2)
 	col.add_child(header)
 	app.controls.heading(header, "图层")
-	app.controls.expand(header)
-	var hierarchy := small_tool(header, "layers", "切换图层顺序和父子关系", func() -> void:
-		app.tree.hierarchy = not app.tree.hierarchy
-		app.rebuild_tree())
-	hierarchy.toggle_mode = true
-	hierarchy.set_pressed_no_signal(true)
-	small_tool(header, "new", "新建图层", app.add_part)
-	app.add_joint_button = small_tool(header, "bone", "添加关节 · 控制绑定图层的移动和旋转", app.add_joint)
-	small_tool(header, "trash", "删除选中部件（可撤销）", app.delete_part)
+	var hierarchy := ButtonGroup.new()
+	for i in 2:
+		var option: Button = app.controls.tab_button(header, ["层级", "顺序"][i], func() -> void:
+			app.tree.hierarchy = i == 0
+			app.rebuild_tree())
+		option.custom_minimum_size.y = 28
+		option.tooltip_text = ["按父子关系显示 · 拖到行中心绑定父节点", "按绘制层级显示 · 拖动调整遮挡顺序"][i]
+		option.button_group = hierarchy
+		option.set_pressed_no_signal(i == 0)
+
+	app.layer_panel.build_filter(col)
+	var layer_actions := HBoxContainer.new()
+	layer_actions.add_theme_constant_override("separation", 2)
+	small_tool(layer_actions, "new", "新建图层", app.add_part)
+	small_tool(layer_actions, "type", "新建文字或气泡", app.show_text_layer)
+	app.add_joint_button = small_tool(layer_actions, "bone", "添加关节 · 控制绑定图层的移动和旋转", app.add_joint)
+	small_tool(layer_actions, "trash", "删除选中部件（可撤销）", app.delete_part)
+
+	app.controls.expand(layer_actions)
+	app.layer_panel.style_button = small_tool(layer_actions, "sliders_horizontal", "图层样式 · 混合、滤镜与投影", func() -> void: app.show_layer_style(app.selected))
 
 	app.tree = LayerTree.new()
+	app.tree.item_collapsed.connect(app.layer_panel.remember_fold)
 	app.tree.layer_dropped.connect(app.move_layer)
 	app.tree.layer_parent_dropped.connect(app.bind_layer)
 	app.tree.rename_requested.connect(app.rename_layer)
 	app.tree.menu_requested.connect(app.show_layer_menu)
 	app.tree.opaque_requested.connect(app.select_layer_pixels)
-	app.tree.add_theme_constant_override("item_margin", 16)
+	app.tree.add_theme_constant_override("item_margin", 14)
 	app.tree.add_theme_constant_override("draw_relationship_lines", 1)
-	app.tree.custom_minimum_size.y = 120
+	app.tree.custom_minimum_size.y = 68
 	app.tree.hide_root = true
 	app.tree.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	app.tree.button_clicked.connect(func(item: TreeItem, _column: int, button_id: int, mouse: int) -> void:
@@ -208,12 +234,18 @@ func build_library(parent: Node) -> void:
 			# Selection rebuilds the tree; wait until Godot finishes using the clicked item.
 			app.select_part.call_deferred(str(item.get_metadata(0))))
 	col.add_child(app.tree)
-
+	col.add_child(layer_actions)
 	col.add_child(HSeparator.new())
+	app.controls.action_row(col, "控制绑定", "keys", app.show_controls)
+
+func build_import(row: HBoxContainer) -> void:
 	var import_menu := MenuButton.new()
 	import_menu.text = "导入"
-	import_menu.icon = Icons.get_icon("open", 17)
-	import_menu.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	import_menu.icon = Icons.get_icon("folder_input", 17)
+	import_menu.flat = false
+	import_menu.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	app.controls.style_outline(import_menu)
+	import_menu.alignment = HORIZONTAL_ALIGNMENT_CENTER
 	import_menu.custom_minimum_size.y = 30
 	import_menu.get_popup().add_item("图片 / 图集", 0)
 	import_menu.get_popup().add_item("添加 PSD 图层", 1)
@@ -227,8 +259,7 @@ func build_library(parent: Node) -> void:
 			2: app.choose_pet_project()
 			3: app.references.choose_file()
 	import_menu.get_popup().id_pressed.connect(on_import)
-	col.add_child(import_menu)
-	app.controls.action_row(col, "控制绑定", "keys", app.show_controls)
+	row.add_child(import_menu)
 
 # --- 中央画布：一条 34 px 工具带 + 深色舞台 ------------------------------
 
@@ -239,8 +270,9 @@ func build_workspace(parent: Node) -> void:
 	parent.add_child(work)
 
 	var bar := PanelContainer.new()
-	bar.add_theme_stylebox_override("panel", ThemeKit.flat(ThemeKit.PAPER))
-	bar.custom_minimum_size.y = 34
+	bar.add_theme_stylebox_override("panel", ThemeKit.flat(ThemeKit.PAPER, 0))
+	bar.custom_minimum_size.y = 38
+	app.canvas_bar = bar
 	work.add_child(bar)
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 2)
@@ -268,7 +300,7 @@ func build_workspace(parent: Node) -> void:
 		app.stage.queue_redraw())
 	bones.toggle_mode = true
 	bones.button_pressed = true
-	app.controls.tool_button(rig_tools, "mesh", "三角网格 · 左键拖动顶点，右键切换重叠点黏合", func() -> void:
+	app.mesh_button = app.controls.tool_button(rig_tools, "mesh", "三角网格 · 左键拖动顶点，右键切换重叠点黏合", func() -> void:
 		app.stage.set_tool("move")
 		app.stage.mesh_mode = not app.stage.mesh_mode
 		app.stage.glue_tool = false
@@ -277,14 +309,14 @@ func build_workspace(parent: Node) -> void:
 		if app.stage.mesh_mode and app.mode == 0: app.inspector_panel.show_page("网格")
 		else: app.rebuild_inspector()
 		app.stage.queue_redraw())
-	app.controls.tool_button(rig_tools, "flip", "镜像预览", func() -> void:
+	app.mesh_button.toggle_mode = true
+	var mirror: Button = app.controls.tool_button(rig_tools, "flip", "镜像预览", func() -> void:
 		app.stage.view.mirrored = not app.stage.view.mirrored
 		app.stage.view.queue_redraw())
+	mirror.toggle_mode = true
 
-	app.controls.expand(row)
-
-	app.canvas_label = app.controls.label("", 11, ThemeKit.MUTED)
-	app.canvas_label.custom_minimum_size.x = 142
+	app.canvas_label = app.controls.label("", 12, ThemeKit.INK_2)
+	app.canvas_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	app.canvas_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	app.canvas_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(app.canvas_label)
@@ -309,6 +341,10 @@ func build_workspace(parent: Node) -> void:
 	app.stage = Stage.new()
 	app.stage.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	app.stage_stack.add_child(app.stage)
+	app.stage.zoom_changed.connect(app.update_stage_label)
+	app.stage.gui_input.connect(func(event: InputEvent) -> void:
+		if event is InputEventMouseButton and event.pressed and event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT]:
+			app.inspector_panel.pose_panel.cancel())
 	app.stage.part_selected.connect(app.select_part)
 	app.stage.selection_changed.connect(app.select_parts)
 	app.stage.tool_changed.connect(func(_tool: String) -> void:
@@ -364,7 +400,9 @@ func build_workspace(parent: Node) -> void:
 	app.pixel.zoom_changed.connect(app.update_paint_label)
 	app.pixel.color_picked.connect(app.inspector_panel.sync_paint_colors)
 	app.pixel.brush_size_changed.connect(app.inspector_panel.sync_brush_size)
-	app.pixel.tool_shortcut.connect(func(_tool: String) -> void: app.rebuild_inspector())
+	app.pixel.tool_shortcut.connect(func(_tool: String) -> void:
+		app.key_edit_button.visible = app.pixel.tool == "move"
+		app.rebuild_inspector())
 
 	app.game_container = SubViewportContainer.new()
 	app.game_container.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -377,7 +415,8 @@ func build_workspace(parent: Node) -> void:
 
 	app.game_viewport = SubViewport.new()
 	app.game_viewport.size = Vector2i(640, 400)
-	app.game_viewport.msaa_2d = Viewport.MSAA_2X
+	if RenderingServer.get_current_rendering_method() != "gl_compatibility":
+		app.game_viewport.msaa_2d = Viewport.MSAA_2X
 	app.game_viewport.handle_input_locally = true
 	app.game_container.add_child(app.game_viewport)
 	app.game_world = load("res://runtime/game/world.tscn").instantiate()
@@ -530,7 +569,8 @@ func attach_shape_menu(button: Button) -> void:
 func build_inspector(parent: Node) -> void:
 	var panel := PanelContainer.new()
 	panel.custom_minimum_size.x = INSPECTOR_WIDTH
-	var style := ThemeKit.flat(ThemeKit.PAPER)
+	app.inspector_dock = panel
+	var style := ThemeKit.flat(ThemeKit.PAPER, 0)
 	style.border_width_left = 1
 	style.border_color = ThemeKit.LINE
 	panel.add_theme_stylebox_override("panel", style)
@@ -547,7 +587,7 @@ func build_inspector(parent: Node) -> void:
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	column.add_child(scroll)
-	var inset = app.controls.inset(scroll, 14, 12, 14, 18)
+	var inset = app.controls.inset(scroll, 14, 12, 10, 16)
 	inset.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	app.inspector = VBoxContainer.new()
 	app.inspector.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -559,7 +599,7 @@ func build_inspector(parent: Node) -> void:
 
 func build_timeline(parent: Node) -> void:
 	var panel := PanelContainer.new()
-	var style := ThemeKit.flat(ThemeKit.PAPER)
+	var style := ThemeKit.flat(ThemeKit.PAPER, 0)
 	style.border_width_top = 1
 	style.border_color = ThemeKit.LINE
 	panel.add_theme_stylebox_override("panel", style)
@@ -571,54 +611,59 @@ func build_timeline(parent: Node) -> void:
 
 	var bar := HBoxContainer.new()
 	bar.add_theme_constant_override("separation", 2)
-	app.controls.inset(col, 7, 10, 0, 0).add_child(bar)
+	app.timeline_dock = panel
+	app.controls.inset(col, 6, 6, 5, 5).add_child(bar)
 
-	app.controls.tool_button(bar, "back", "返回首帧", func() -> void: app.seek(0))
-	app.play_button = app.controls.outline_button(bar, "播放动作", app.toggle_play, "play")
-	app.play_button.custom_minimum_size = Vector2(102, 28)
-	app.play_button.tooltip_text = "从当前帧播放动作，再按一次暂停。"
-	var physics: CheckBox = app.controls.check_field(bar, "物理预览", app.playback_physics, app.set_playback_physics)
-	physics.tooltip_text = "播放动作时计算惯性摆动。关闭可对比原始关键帧。"
-
-	divider(bar)
-
+	bar.add_child(app.controls.label("动作", 12, ThemeKit.MUTED))
 	app.action_picker = OptionButton.new()
-	app.action_picker.custom_minimum_size = Vector2(108, 26)
-	app.action_picker.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	app.action_picker.custom_minimum_size = Vector2(96, 28)
+	app.action_picker.fit_to_longest_item = false
+	app.action_picker.clip_text = true
 	app.action_picker.item_selected.connect(func(i: int) -> void:
 		app.action_id = app.doc.model.actions[i].id
 		app.seek(0)
 		app.rebuild_inspector())
 	bar.add_child(app.action_picker)
-
-	divider(bar)
-
 	small_tool(bar, "new", "新增动作", app.add_action)
-	small_tool(bar, "copy", "复制动作", app.duplicate_action)
-	small_tool(bar, "trash", "删除动作（可撤销）", app.delete_action)
-	small_tool(bar, "play", "从预设动作库添加（按骨骼模板套用）", app.show_presets)
-	small_tool(bar, "save", "将当前动作存为骨骼预设", app.save_action_as_preset)
-
+	small_tool(bar, "library", "从动作预设库添加", app.show_presets)
+	var more := MenuButton.new()
+	more.icon = Icons.get_icon("ellipsis", 16)
+	more.tooltip_text = "管理当前动作"
+	var commands := [app.duplicate_action, app.save_action_as_preset, app.delete_action]
+	for title in ["复制动作", "存为骨骼预设", "删除动作"]:
+		more.get_popup().add_item(title)
+	more.get_popup().index_pressed.connect(func(i: int) -> void:
+		app.flush_field()
+		commands[i].call())
+	bar.add_child(more)
 	divider(bar)
-
+	small_tool(bar, "back", "返回首帧", func() -> void: app.seek(0))
+	small_tool(bar, "step_back", "上一帧", func() -> void: app.seek(maxi(0, app.frame - 1)))
+	app.play_button = app.controls.outline_button(bar, "播放动作", app.toggle_play, "play")
+	app.play_button.custom_minimum_size = Vector2(100, 28)
+	app.play_button.tooltip_text = "从当前帧播放动作，再按一次暂停。"
+	small_tool(bar, "step_forward", "下一帧", func() -> void: app.seek(mini(app.frame + 1, int(app.timeline.clip.get("frames", 1)) - 1)))
 	var rate := OptionButton.new()
-	rate.custom_minimum_size = Vector2(58, 26)
-	rate.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	for text in ["0.5×", "1×", "2×"]: rate.add_item(text)
+	rate.custom_minimum_size = Vector2(64, 28)
+	rate.fit_to_longest_item = false
+	rate.clip_text = true
+	for title in ["0.5×", "1×", "2×"]: rate.add_item(title)
 	rate.select(1)
 	rate.tooltip_text = "播放速率"
 	rate.item_selected.connect(func(i: int) -> void: app.playback_rate = [0.5, 1.0, 2.0][i])
 	bar.add_child(rate)
-
 	divider(bar)
-
+	app.physics_toggle = app.controls.check_field(bar, "物理预览", app.playback_physics, app.set_playback_physics)
+	hspace(bar, 6)
+	app.physics_toggle.tooltip_text = "播放动作时计算惯性摆动。关闭可对比原始关键帧。"
 	var key_toggle: CheckBox = app.controls.check_field(bar, "编辑关键帧", app.key_edit, func(value: bool) -> void:
 		app.key_edit = value
 		app.rebuild_inspector())
 	app.key_edit_button = key_toggle
 	key_toggle.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	key_toggle.tooltip_text = "开启后，旋转、移动、网格顶点与分段弯曲写入当前帧。关闭时修改基础姿势。"
-	app.controls.tool_button(bar, "keyplus", "插入当前部件关键帧", app.insert_key)
+	app.key_insert_button = app.controls.tool_button(bar, "keyplus", "插入当前部件关键帧", app.insert_key)
+	app.key_remove_button = app.controls.tool_button(bar, "keyminus", "删除当前关键帧  Delete", app.remove_key)
 	app.rig_onion_button = app.controls.tool_button(bar, "eye", "洋葱皮：显示上一帧", func() -> void:
 		app.stage.onion = not app.stage.onion
 		app.update_canvas())
@@ -626,13 +671,13 @@ func build_timeline(parent: Node) -> void:
 	build_onion_controls(bar)
 
 	for child in bar.get_children():
-		if child is Button:
+		if child is Button or child is Label:
 			child.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 
 	app.controls.expand(bar)
 
-	app.frame_label = app.controls.label("01 / 08", 12, ThemeKit.MUTED)
-	app.frame_label.custom_minimum_size.x = 62
+	app.frame_label = app.controls.label("第 1 帧", 13, ThemeKit.SIGNAL)
+	app.frame_label.custom_minimum_size.x = 58
 	app.frame_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	app.frame_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	bar.add_child(app.frame_label)
@@ -642,6 +687,23 @@ func build_timeline(parent: Node) -> void:
 	app.timeline_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	col.add_child(app.timeline_scroll)
 	app.timeline = Timeline.new()
+	app.timeline.app = app
+	app.timeline.tooltip_text = "右键管理关键帧 · Delete 删除 · Ctrl + 滚轮缩放"
+	var length := SpinBox.new()
+	length.min_value = 1
+	length.max_value = 240
+	length.prefix = "共"
+	length.suffix = "帧"
+	length.custom_minimum_size.x = 94
+	length.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	length.tooltip_text = "动作总帧数 · 1 到 240 帧"
+	length.value_changed.connect(app.timeline.request_length)
+	app.timeline.length_field = length
+	bar.add_child(length)
+	small_tool(bar, "fit", "复位轨道缩放 · Ctrl + 滚轮缩放", func() -> void:
+		app.timeline.zoom_cell = 0.0
+		app.timeline.update_extent()
+		app.timeline_scroll.scroll_horizontal = 0)
 	app.timeline.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	app.timeline.frame_selected.connect(app.seek)
 	app.timeline.track_selected.connect(app.select_part)
@@ -650,11 +712,8 @@ func build_timeline(parent: Node) -> void:
 
 func build_footer(root: VBoxContainer) -> void:
 	var panel := PanelContainer.new()
-	var style := ThemeKit.flat(ThemeKit.PAPER)
-	style.border_width_top = 1
-	style.border_color = ThemeKit.LINE
-	panel.add_theme_stylebox_override("panel", style)
-	panel.custom_minimum_size.y = 26
+	panel.add_theme_stylebox_override("panel", ThemeKit.flat(ThemeKit.SURFACE, 0))
+	panel.custom_minimum_size.y = 28
 	root.add_child(panel)
 
 	var row := HBoxContainer.new()
@@ -664,13 +723,25 @@ func build_footer(root: VBoxContainer) -> void:
 	app.status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	app.status.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(app.status)
-	var version = app.controls.label("v%s  ·  Godot 4.7.2  ·  便携模式" % ProjectSettings.get_setting("application/config/version"), 11, ThemeKit.MUTED)
-	version.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	row.add_child(version)
+	app.layer_next = app.controls.button(row, "", app.layer_panel.next_action)
+	app.layer_next.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	app.layer_next.custom_minimum_size.y = 26
+	app.layer_next.theme_type_variation = "ToolButton"
+	var toggles := HBoxContainer.new()
+	toggles.add_theme_constant_override("separation", 2)
+	row.add_child(toggles)
+	for dock in [[app.library_panel, "panel_left", "图层栏"], [app.timeline_scroll, "panel_bottom", "时间轴轨道"], [app.inspector_dock, "panel_right", "属性栏"]]:
+		var toggle := small_tool(toggles, dock[1], "显示或收起" + dock[2], func() -> void:
+			dock[0].visible = not dock[0].visible
+			app.update_canvas.call_deferred())
+		toggle.toggle_mode = true
+		toggle.set_pressed_no_signal(true)
+		if dock[0] == app.timeline_scroll: app.tracks_toggle = toggle
 
 func build_dialogs() -> void:
 	app.file_dialog = FileDialog.new()
 	app.file_dialog.access = FileDialog.ACCESS_FILESYSTEM
+	app.file_dialog.use_native_dialog = OS.get_name() == "Windows" and DisplayServer.has_feature(DisplayServer.FEATURE_NATIVE_DIALOG_FILE)
 	app.file_dialog.size = Vector2i(780, 540)
 	app.file_dialog.file_selected.connect(app.file_selected)
 	app.file_dialog.dir_selected.connect(app.directory_selected)

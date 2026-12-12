@@ -47,10 +47,13 @@ func render() -> void:
 	app.inspector.add_child(list)
 	for clip in clips:
 		var id: String = clip.id
-		app.controls.outline_button(list, clip.name, func() -> void:
+		var button: Button = app.controls.outline_button(list, clip.name, func() -> void:
 			app.game_world.player.execute(id)
 			app.game_motion_action = id
 			app.rebuild_inspector.call_deferred(), "play")
+		button.tooltip_text = clip.name
+		button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		button.custom_minimum_size.x = clampf(app.theme.default_font.get_string_size(clip.name, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x + 46, 68, 210)
 	if clips.is_empty(): return
 	var action := Character.find_action(app.doc.model, app.game_motion_action)
 	if action.is_empty(): action = clips[0]
@@ -129,6 +132,7 @@ func heading(title: String) -> void:
 func choice(labels: Dictionary, selected: String, callback: Callable) -> void:
 	var picker := OptionButton.new()
 	picker.fit_to_longest_item = false
+	picker.clip_text = true
 	for key in labels:
 		picker.add_item(labels[key])
 		picker.set_item_metadata(picker.item_count - 1, key)

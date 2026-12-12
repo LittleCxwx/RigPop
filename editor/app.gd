@@ -27,6 +27,7 @@ const LIBRARY_TEMPLATES := {"oc": "火柴人 · 三头身底模", "typing_cat": 
 
 var doc: RefCounted
 var history := History.new()
+var appearance := preload("res://editor/appearance.gd").new()
 var controls: WorkspaceControls
 var mesh_editing := MeshEditing.new(self)
 var asset_import := AssetImport.new(self)
@@ -55,6 +56,10 @@ var desktop_pid := -1
 var desktop_start_button: Button
 var desktop_stop_button: Button
 var bindings_dialog: Control
+var layer_panel := preload("res://editor/layer_panel.gd").new(self)
+var layer_next: Button
+var library_panel: PanelContainer
+var inspector_dock: PanelContainer
 var tree: Tree
 var add_joint_button: Button
 var inspector: VBoxContainer
@@ -92,6 +97,13 @@ var redo_button: Button
 var work_split: HBoxContainer
 var body_split: HBoxContainer
 var timeline_scroll: ScrollContainer
+var timeline_dock: PanelContainer
+var tracks_toggle: Button
+var canvas_bar: PanelContainer
+var mesh_button: Button
+var key_insert_button: Button
+var key_remove_button: Button
+var physics_toggle: CheckBox
 var file_dialog: FileDialog
 var confirm
 var pending_action: Callable
@@ -106,8 +118,6 @@ func _ready() -> void:
 	if OS.has_feature("desktop_host"):
 		get_tree().change_scene_to_file.call_deferred("res://runtime/desktop/pet.tscn")
 		return
-	theme = ThemeKit.make()
-	controls = WorkspaceControls.new(theme, flush_field)
 	inspector_panel = InspectorPanel.new(self)
 	get_tree().auto_accept_quit = false
 	var verify := "--verify-install" in OS.get_cmdline_user_args()
@@ -115,6 +125,10 @@ func _ready() -> void:
 	legacy_data_root = app_dir.path_join("portable_data")
 	data_root = legacy_data_root if verify else ProjectSettings.globalize_path("user://editor")
 	var data_error := DirAccess.make_dir_recursive_absolute(data_root)
+	appearance.setup(self)
+	controls = WorkspaceControls.new(theme, flush_field)
+	child_entered_tree.connect(func(child: Node) -> void:
+		if child is AcceptDialog: appearance.style_dialog(child))
 	doc = Templates.make(active_template)
 	if not verify:
 		read_recent(data_root)
@@ -144,11 +158,14 @@ func build_ui() -> void:
 
 func responsive() -> void:
 	if not is_instance_valid(timeline_scroll): return
-	timeline_scroll.custom_minimum_size.y = 116 if size.y < 720 else 148
+	library_panel.custom_minimum_size.x = clampf(roundf(size.x * 0.18), 210, 280)
+	inspector_dock.custom_minimum_size.x = clampf(roundf(size.x * 0.225), 268, 334)
+	timeline_scroll.custom_minimum_size.y = 106 if size.y < 720 else clampf(roundf(size.y * 0.19), 148, 210)
 	update_canvas.call_deferred()
 
 func refresh_all() -> void:
 	building = true
+	frame = clampi(frame, 0, maxi(0, int(Character.find_action(doc.model, action_id).get("frames", 1)) - 1))
 	if not Character.find_part(doc.model, mask_part).has("mask"): mask_part = ""
 	if references.find(references.selected).is_empty(): references.selected = ""
 	if references.selected.is_empty() and Character.find_part(doc.model, selected).is_empty():
@@ -168,9 +185,13 @@ func refresh_all() -> void:
 	update_title()
 	building = false
 
+func selected_part() -> Dictionary:
+	return Character.find_part(doc.model, selected)
+
 func rebuild_tree() -> void:
 	var old := building
 	building = true
+	layer_panel.reset_rows()
 	tree.clear()
 	var root := tree.create_item()
 	var order := Character.draw_order(doc.model)
@@ -183,6 +204,8 @@ func rebuild_tree() -> void:
 		groups[parent].append(part)
 	add_layer_rows(root, "", groups)
 	references.append_rows(root)
+	layer_panel.apply_filter(layer_panel.filter.text)
+	layer_panel.sync()
 	building = old
 	tree.ensure_cursor_is_visible.call_deferred()
 
@@ -192,12 +215,14 @@ func add_layer_rows(parent_item: TreeItem, parent_id: String, groups: Dictionary
 		item.set_text(0, p.name)
 		if not str(p.parent).is_empty():
 			item.set_tooltip_text(0, "绑定到「%s」" % Character.find_part(doc.model, p.parent).get("name", p.parent))
+		if p.has("text_layer"): item.set_icon(0, Icons.get_icon("type", 16))
 		if p.get("kind", "part") == "joint": item.set_icon(0, Icons.get_icon("bone", 14))
 		item.set_metadata(0, p.id)
+		layer_panel.rows[p.id] = item
 		if p.id != selected and stage != null and stage.selected_ids.has(p.id):
 			item.set_custom_bg_color(0, ThemeKit.SELECT)
 		item.set_custom_color(0, ThemeKit.INK if p.visible else ThemeKit.MUTED)
-		item.add_button(0, Icons.get_icon("eye", 14, ThemeKit.INK_2 if p.visible else ThemeKit.MUTED),
+		item.add_button(0, Icons.get_icon("eye" if p.visible else "eye_off", 14, ThemeKit.INK_2 if p.visible else ThemeKit.MUTED),
 			0, false, "隐藏部件" if p.visible else "显示部件")
 		if p.has("mask"):
 			item.add_button(0, Icons.get_icon("mask", 14, ThemeKit.INK if p.id == mask_part else ThemeKit.MUTED),
@@ -321,8 +346,7 @@ func show_layer_style(id: String) -> void:
 	var dialog := LayerStyleDialog.new()
 	dialog.setup(self, part)
 	add_child(dialog)
-	var at := Vector2i(18, tree.global_position.y + 32)
-	dialog.popup(Rect2i(at, Vector2i(310, 0)))
+	dialog.popup_centered(Vector2i(396, 0))
 
 func resize_layer_canvas(id: String) -> void:
 	select_part(id)
@@ -476,9 +500,20 @@ func set_mode(value: int) -> void:
 
 func update_canvas(preserve_motion: bool = false) -> void:
 	if stage.view == null: return
+	inspector_panel.pose_panel.cancel()
+	layer_panel.sync()
 	stage.visible = mode in [0, 3]
 	pixel.visible = mode == 1
 	game_container.visible = mode == 2
+	canvas_bar.visible = mode != 2
+	timeline_dock.visible = mode != 2
+	tracks_toggle.disabled = mode == 2
+	physics_toggle.visible = mode != 1
+	mesh_button.set_pressed_no_signal(stage.mesh_mode)
+	key_edit_button.visible = mode == 0 or (mode == 1 and pixel.tool == "move")
+	key_edit_button.text = "移动写入关键帧" if mode == 1 else "编辑关键帧"
+	key_insert_button.visible = mode in [0, 1]
+	key_remove_button.visible = key_insert_button.visible
 	canvas_tool_rail.visible = mode != 2
 	stage_tools.visible = mode in [0, 3]
 	rig_canvas_tools.visible = stage.visible
@@ -491,26 +526,22 @@ func update_canvas(preserve_motion: bool = false) -> void:
 	for i in 4: mode_buttons[i].button_pressed = mode == i
 	stage.selected = selected
 	stage.update_view(doc.model, doc.textures, action_id, frame, preserve_motion or playing)
-	var p := Character.find_part(doc.model, selected)
 	if mode == 1:
 		update_paint_board()
 		update_paint_label()
 	else:
-		var img: Image = doc.images.get(current_asset(p)) if not p.is_empty() else null
-		canvas_label.text = "%s × %s px  ·  %s%%" % [img.get_width(), img.get_height(), stage.zoom * 100] if img != null else ""
+		update_stage_label()
 	timeline.model = doc.model
 	timeline.clip = Character.find_action(doc.model, action_id)
+	if timeline.frame != frame: timeline.reveal_frame.call_deferred(timeline_scroll)
 	timeline.frame = frame
 	timeline.selected = selected
-	key_edit_button.disabled = not references.selected.is_empty() or layer_locked(selected)
-	timeline.custom_minimum_size.y = 22 + doc.model.parts.size() * 27
-	var strip := maxi(400, 152 + int(timeline.clip.get("frames", 8)) * 24)
-	# 帧数少时也让轨道铺满可视宽度，避免轨道带在半路截断。
-	if timeline_scroll != null:
-		strip = maxi(strip, int(timeline_scroll.size.x))
-	timeline.custom_minimum_size.x = strip
-	timeline.queue_redraw()
-	frame_label.text = "%02d / %02d" % [frame + 1, int(timeline.clip.get("frames", 1))]
+	key_edit_button.disabled = selected.is_empty() or not references.selected.is_empty() or layer_locked(selected)
+	key_insert_button.disabled = key_edit_button.disabled or timeline.clip.is_empty()
+	key_remove_button.disabled = key_insert_button.disabled or playing or not timeline.has_key_at(selected, frame)
+	key_remove_button.tooltip_text = "删除「%s」第 %d 帧关键帧  Delete" % [selected_part().get("name", ""), frame + 1] if not key_remove_button.disabled else "当前帧没有可删除的关键帧"
+	timeline.update_extent()
+	frame_label.text = "第 %d 帧" % (frame + 1)
 	play_button.icon = Icons.get_icon("pause" if playing else "play", 17)
 	play_button.text = "暂停动作" if playing else "播放动作"
 
@@ -524,6 +555,7 @@ func update_paint_board(keep_selection: bool = false) -> void:
 	var asset := paint_asset(part) if not part.is_empty() else ""
 	var editable: bool = not part.is_empty() and not part.get("locked", false) and part.get("kind", "part") != "joint" and Character.visible_with_parent(doc.model, part, clip, frame)
 	pixel.transform_can_expand = not geometry_uses_canvas(part)
+	pixel.source_images = doc.images
 	pixel.set_board(doc.get_instance_id(), doc.model, doc.textures, stage.bounds,
 		action_id, frame, part, doc.images.get(asset) if editable else null, keep_selection)
 	pixel.set_references(references.items(), doc.reference_art, references.find(references.selected))
@@ -532,7 +564,16 @@ func update_paint_board(keep_selection: bool = false) -> void:
 func paint_asset(part: Dictionary) -> String:
 	return str(part.mask) if mask_part == part.id and part.has("mask") else current_asset(part)
 
+func update_stage_label() -> void:
+	if mode not in [0, 3]: return
+	var part := selected_part()
+	var img: Image = doc.images.get(current_asset(part)) if not part.is_empty() else null
+	var dims := "%d × %d px   ·   " % [img.get_width(), img.get_height()] if img != null else ""
+	canvas_label.text = "%s%d%%" % [dims, roundi(stage.zoom * 100)]
+	canvas_label.tooltip_text = canvas_label.text
+
 func update_paint_label() -> void:
+	if mode != 1: return
 	var part := Character.find_part(doc.model, selected)
 	var reference := references.find(references.selected)
 	var name_text := str(part.get("name", "未选择图层"))
@@ -642,7 +683,10 @@ func edit(text: String, callback: Callable) -> void:
 
 func update_title() -> void:
 	title_label.text = doc.model.name
-	controls.resize_label(title_label, 200.0)
+	title_label.custom_minimum_size.x = 0
+	title_label.tooltip_text = str(doc.model.name) + (" · 未保存" if stored_dirty else "")
+	dirty_dot.tooltip_text = "未保存"
+	save_button.tooltip_text = ("有未保存的修改 · " if stored_dirty else "") + "保存  Ctrl+S · 另存为  Ctrl+Shift+S"
 	if dirty_dot != null: dirty_dot.visible = stored_dirty
 	get_window().title = "RigPop · %s%s" % [doc.model.name, " *" if stored_dirty else ""]
 	undo_button.disabled = history.undo_stack.is_empty()
@@ -800,6 +844,7 @@ func insert_key() -> void:
 	var clip := Character.find_action(doc.model, action_id)
 	if clip.is_empty(): return
 	edit("插入关键帧", func() -> void: Character.set_key(clip, selected, frame, Character.pose(clip, selected, frame)))
+	rebuild_inspector.call_deferred()
 	notify("已在第 %d 帧插入关键帧" % (frame + 1))
 
 func move_key(id: String, source: int, destination: int) -> void:
@@ -839,7 +884,9 @@ func notify(text: String, error: bool = false) -> void:
 		dialog.title = "操作未完成"
 		dialog.dialog_text = text
 		add_child(dialog)
-		dialog.popup_centered(Vector2i(460, 160))
+		dialog.ok_button_text = "知道了"
+		dialog.dialog_autowrap = true
+		dialog.popup_centered(Vector2i(420, 126))
 		dialog.confirmed.connect(dialog.queue_free)
 		dialog.canceled.connect(dialog.queue_free)
 
@@ -998,6 +1045,24 @@ func duplicate_character() -> void:
 	refresh_all()
 	notify("已建立独立副本")
 
+func show_text_layer(edit_current := false) -> void:
+	var part := selected_part() if edit_current else {}
+	if not edit_current and doc.model.parts.size() >= 256:
+		notify("图层数量已达上限", true)
+		return
+	if edit_current and (not part.has("text_layer") or part.get("locked", false)): return
+	if edit_current and geometry_uses_canvas(part):
+		notify("文字层带有蒙版、网格或物理分段。请先移除这些约束，或新建文字图层。", true)
+		return
+	playing = false
+	update_canvas()
+	var dialog := preload("res://editor/text_layer_dialog.gd").new()
+	dialog.setup(self, part)
+	add_child(dialog)
+	dialog.popup_centered()
+	dialog.content.grab_focus()
+	dialog.content.select_all()
+
 func add_part() -> void:
 	var id := Character.uid("part")
 	var paths := LayerHierarchy.paths(doc.model)
@@ -1034,6 +1099,7 @@ func add_part() -> void:
 		doc.images[p.asset] = Image.create_empty(extent.x, extent.y, false, Image.FORMAT_RGBA8)
 		doc.refresh_textures())
 	select_part(id)
+	notify("已创建空白图层 · " + selected_part().name)
 
 func delete_part() -> void:
 	if not references.selected.is_empty():
@@ -1373,6 +1439,10 @@ func _notification(what: int) -> void:
 
 func _shortcut_input(event: InputEvent) -> void:
 	if is_instance_valid(bindings_dialog): return
+	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE and not inspector_panel.pose_panel.preview.is_empty():
+		inspector_panel.pose_panel.cancel()
+		get_viewport().set_input_as_handled()
+		return
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F11:
 		var window := get_window()
 		window.mode = Window.MODE_WINDOWED if window.mode == Window.MODE_MAXIMIZED else Window.MODE_MAXIMIZED
@@ -1380,6 +1450,9 @@ func _shortcut_input(event: InputEvent) -> void:
 		return
 	if event is InputEventKey and event.pressed and not event.echo and event.ctrl_pressed:
 		match event.keycode:
+			KEY_O:
+				open_project()
+				get_viewport().set_input_as_handled()
 			KEY_T:
 				if mode != 1: return
 				start_pixel_transform()
@@ -1449,13 +1522,18 @@ func verify_install() -> void:
 	get_tree().quit(0 if errors.is_empty() else 1)
 
 func remove_key() -> void:
-	if selected.is_empty() or layer_locked(selected): return
+	if selected.is_empty() or layer_locked(selected) or playing or not references.selected.is_empty(): return
 	var clip := Character.find_action(doc.model, action_id)
-	edit("删除关键帧", func() -> void:
-		var keys: Array = clip.get("tracks", {}).get(selected, [])
-		for i in range(keys.size() - 1, -1, -1):
-			if int(keys[i].frame) == frame: keys.remove_at(i))
-	rebuild_inspector()
+	var keys: Array = clip.get("tracks", {}).get(selected, [])
+	for i in keys.size():
+		if int(keys[i].frame) != frame: continue
+		pixel.cancel_transform()
+		edit("删除关键帧", func() -> void:
+			keys.remove_at(i)
+			if keys.is_empty(): clip.tracks.erase(selected))
+		rebuild_inspector.call_deferred()
+		notify("已删除「%s」第 %d 帧关键帧" % [selected_part().name, frame + 1])
+		return
 
 func choose_replacement() -> void:
 	if selected.is_empty() or layer_locked(selected): return

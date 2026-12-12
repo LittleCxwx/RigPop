@@ -32,12 +32,12 @@ func resize_label(l: Label, cap: float = 240.0) -> void:
 	l.custom_minimum_size.x = minf(cap, f.get_string_size(
 			l.text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x + 8)
 
-## 分区小标题：11 px、600 字重、加一点字距，只靠这点差异建立层级。
-
 func heading(parent: Node, text: String) -> Label:
-	var l := label(text, 11, ThemeKit.MUTED)
-	l.add_theme_font_override("font", ThemeKit.font(ThemeKit.W_TITLE, 1))
+	var l := label(text, 13, ThemeKit.INK)
+	l.add_theme_font_override("font", ThemeKit.font(ThemeKit.W_TITLE))
+	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	l.custom_minimum_size.x = 0
+	l.tooltip_text = text
 	parent.add_child(l)
 	return l
 
@@ -57,11 +57,12 @@ func button(parent: Node, text: String, callback: Callable, icon: String = "") -
 
 func tool_button(parent: Node, icon: String, tip: String, callback: Callable) -> Button:
 	var b := button(parent, "", callback, icon)
+	b.theme_type_variation = "ToolButton"
 	b.custom_minimum_size = Vector2(28, 28)
 	b.tooltip_text = tip
 	return b
 
-## 实心主按钮：全屏只有它用墨色底，一眼知道"下一步点这个"。
+## 统一主操作与对话框确认键。
 
 func primary_button(parent: Node, text: String, callback: Callable) -> Button:
 	var b := button(parent, text, callback)
@@ -74,9 +75,9 @@ func style_primary(b: Button) -> void:
 	var ink_text := Color("f6f3fb")
 	for state in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
 		b.add_theme_color_override(state, ink_text)
-	b.add_theme_stylebox_override("normal", ThemeKit.flat(ThemeKit.INK, 3, Color.TRANSPARENT, 13, 5))
-	b.add_theme_stylebox_override("hover", ThemeKit.flat(Color("342e40"), 3, Color.TRANSPARENT, 13, 5))
-	b.add_theme_stylebox_override("pressed", ThemeKit.flat(Color("141019"), 3, Color.TRANSPARENT, 13, 5))
+	b.add_theme_stylebox_override("normal", ThemeKit.flat(ThemeKit.PRIMARY, 5, Color.TRANSPARENT, 13, 5))
+	b.add_theme_stylebox_override("hover", ThemeKit.flat(ThemeKit.PRIMARY_HOVER, 5, Color.TRANSPARENT, 13, 5))
+	b.add_theme_stylebox_override("pressed", ThemeKit.flat(ThemeKit.PRIMARY_DOWN, 5, Color.TRANSPARENT, 13, 5))
 	b.add_theme_stylebox_override("disabled", ThemeKit.flat(ThemeKit.LINE_2, 3, Color.TRANSPARENT, 13, 5))
 
 ## 对话框与列表里的描边按钮：有明确边界，避免在纸色底上糊成一片。
@@ -110,7 +111,7 @@ func tab_button(parent: Node, text: String, callback: Callable) -> Button:
 	b.text = text
 	b.toggle_mode = true
 	b.focus_mode = Control.FOCUS_NONE
-	b.custom_minimum_size = Vector2(0, 47)
+	b.custom_minimum_size = Vector2(0, 38)
 	b.add_theme_font_override("font", ThemeKit.font(ThemeKit.W_BODY))
 	b.add_theme_font_size_override("font_size", 13)
 	b.add_theme_color_override("font_color", ThemeKit.MUTED)
@@ -119,8 +120,8 @@ func tab_button(parent: Node, text: String, callback: Callable) -> Button:
 	b.add_theme_color_override("font_hover_pressed_color", ThemeKit.INK)
 	b.add_theme_stylebox_override("normal", tab_box(Color.TRANSPARENT))
 	b.add_theme_stylebox_override("hover", tab_box(ThemeKit.LINE_2))
-	b.add_theme_stylebox_override("pressed", tab_box(ThemeKit.INK))
-	b.add_theme_stylebox_override("hover_pressed", tab_box(ThemeKit.INK))
+	b.add_theme_stylebox_override("pressed", tab_box(ThemeKit.HIGHLIGHT))
+	b.add_theme_stylebox_override("hover_pressed", tab_box(ThemeKit.HIGHLIGHT))
 	b.pressed.connect(func() -> void:
 		before_action.call()
 		callback.call())
@@ -128,7 +129,7 @@ func tab_button(parent: Node, text: String, callback: Callable) -> Button:
 	return b
 
 func tab_box(line: Color) -> StyleBoxFlat:
-	var s := ThemeKit.flat(Color.TRANSPARENT, 0, Color.TRANSPARENT, 13, 0)
+	var s := ThemeKit.flat(ThemeKit.SELECT if line == ThemeKit.HIGHLIGHT else Color.TRANSPARENT, 0, Color.TRANSPARENT, 8, 0)
 	s.border_width_bottom = 2
 	s.border_color = line
 	return s

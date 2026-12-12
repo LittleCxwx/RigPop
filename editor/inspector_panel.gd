@@ -14,6 +14,7 @@ const LayerHierarchy = preload("res://editor/layer_hierarchy.gd")
 const GameInspector = preload("res://editor/game_inspector.gd")
 
 var app: Control
+var pose_panel: RefCounted
 var tabs: HBoxContainer
 var scroll: ScrollContainer
 var page := "部件"
@@ -24,6 +25,7 @@ var brush_size_field: SpinBox
 
 func _init(editor: Control) -> void:
 	app = editor
+	pose_panel = preload("res://editor/pose_panel.gd").new(editor)
 	palette_panel = PalettePanel.new(app)
 	game_panel = GameInspector.new(app)
 
@@ -31,7 +33,7 @@ func build_tabs(container: HBoxContainer, content_scroll: ScrollContainer) -> vo
 	tabs = container
 	scroll = content_scroll
 	var group := ButtonGroup.new()
-	for title in ["角色", "部件", "网格", "动作"]:
+	for title in ["部件", "网格", "参数", "动作", "角色"]:
 		var button: Button = app.controls.tab_button(tabs, title, func() -> void: show_page(title))
 		button.toggle_mode = true
 		button.button_group = group
@@ -47,6 +49,7 @@ func show_page(title: String) -> void:
 
 func render() -> void:
 	if app.inspector == null: return
+	pose_panel.cancel(false)
 	paint_colors.clear()
 	brush_size_field = null
 	tabs.visible = app.mode == 0
@@ -79,7 +82,9 @@ func render() -> void:
 		section("已锁定 · " + str(p.name))
 		app.controls.action_row(app.inspector, "解锁图层", "unlock", app.toggle_layer_lock.bind(p.id))
 		return
-	if app.mode == 1 and p.get("kind", "part") != "joint":
+	if app.mode == 0 and page == "参数":
+		pose_panel.build(p)
+	elif app.mode == 1 and p.get("kind", "part") != "joint":
 		pixel_inspector(p)
 	elif app.mode == 0 and page == "网格":
 		section(p.name)
@@ -130,6 +135,7 @@ func part_inspector(p: Dictionary) -> void:
 	app.controls.name_field(app.inspector, p.name, func(text: String) -> void:
 		app.edit("重命名部件", func() -> void: p.name = text)
 		app.rebuild_tree())
+	if p.has("text_layer"): app.controls.action_row(app.inspector, "编辑文字和气泡", "type", app.show_text_layer.bind(true))
 	var rig := Rig.detect(app.doc.model)
 	if not rig.is_empty():
 		var role_picker := OptionButton.new()
@@ -165,7 +171,7 @@ func part_inspector(p: Dictionary) -> void:
 		app.bind_layer.call_deferred(p.id, str(parent_picker.get_item_metadata(i))))
 	row.add_child(parent_picker)
 
-	section("变换" if not app.key_edit else "关键帧变换")
+	section("基础姿势" if not app.key_edit else "关键帧 · 第 %d 帧" % (app.frame + 1))
 	var clip := Character.find_action(app.doc.model, app.action_id)
 	var pose := Character.pose(clip, p.id, app.frame)
 	for axis in 2:
@@ -184,6 +190,7 @@ func part_inspector(p: Dictionary) -> void:
 				var updated := Character.pose(clip, p.id, app.frame)
 				app.write_rotation_key(clip, p.id, updated, v)
 			else: p.rotation = v))
+	if not joint: section("装配与显示")
 	for axis in 2:
 		if joint: break
 		app.controls.number_field(app.inspector, ["枢轴 X / px", "枢轴 Y / px"][axis], float(p.pivot[axis]), -1024, 1024, 1, func(v: float) -> void:
@@ -214,7 +221,7 @@ func part_inspector(p: Dictionary) -> void:
 	else: app.controls.action_row(app.inspector, "替换部件图片", "image", app.choose_replacement)
 	motion_fields(p)
 	if app.key_edit:
-		app.controls.action_row(app.inspector, "删除当前关键帧", "trash", app.remove_key)
+		app.controls.action_row(app.inspector, "删除当前关键帧", "keyminus", app.remove_key).disabled = app.playing or not clip.get("tracks", {}).get(p.id, []).any(func(key: Dictionary) -> bool: return int(key.frame) == app.frame)
 
 func action_inspector() -> void:
 	var clip := Character.find_action(app.doc.model, app.action_id)
@@ -225,19 +232,9 @@ func action_inspector() -> void:
 			app.refresh_all())
 		app.controls.number_field(app.inspector, "帧率 / fps", float(clip.fps), 1, 60, 1, func(v: float) -> void:
 			app.edit("修改帧率", func() -> void: clip.fps = v))
-		app.controls.number_field(app.inspector, "动作帧数", float(clip.frames), 1, 240, 1, func(v: float) -> void:
-			app.edit("修改动作长度", func() -> void:
-				clip.frames = int(v)
-				for keys in clip.tracks.values():
-					for i in range(keys.size() - 1, -1, -1):
-						if int(keys[i].frame) >= int(v): keys.remove_at(i)
-				if clip.has("effects"):
-					clip.effects = clip.effects.filter(func(cue: Dictionary) -> bool: return int(cue.frame) < int(v))
-				if clip.has("foot_contact"):
-					for span in clip.foot_contact: span[1] = mini(int(span[1]), int(v) - 1)
-					clip.foot_contact = clip.foot_contact.filter(func(span: Array) -> bool: return span[0] < span[1])
-				app.frame = mini(app.frame, int(v) - 1)))
+		app.controls.number_field(app.inspector, "动作帧数", float(clip.frames), 1, 240, 1, app.timeline.request_length)
 		app.controls.check_field(app.inspector, "循环播放", bool(clip.loop), func(v: bool) -> void: app.edit("修改循环", func() -> void: clip.loop = v))
+		section("关键帧插值")
 		var interpolation := OptionButton.new()
 		for item in ["逐帧保持", "线性关键帧", "缓动关键帧"]: interpolation.add_item(item)
 		var modes := ["step", "linear", "smooth"]
@@ -256,6 +253,7 @@ func action_inspector() -> void:
 				if i == 1 and clip.get("interpolation", "step") == "step": clip.interpolation = "linear")
 			render.call_deferred())
 		app.inspector.add_child(rotation)
+		section("动作叠加与冲突")
 		app.controls.check_field(app.inspector, "叠加动作（仅含轨道）", bool(clip.overlay), func(v: bool) -> void: app.edit("修改动作类型", func() -> void: clip.overlay = v))
 		app.controls.number_field(app.inspector, "动作优先级", float(clip.get("priority", 0)), -100, 100, 1, func(v: float) -> void:
 			app.edit("修改动作优先级", func() -> void: clip.priority = int(v)))
@@ -320,6 +318,20 @@ func mesh_fields(part: Dictionary) -> void:
 		app.inspector.add_child(density)
 		app.controls.action_row(app.inspector, "生成三角网格", "mesh", func() -> void: app.mesh_editing.create_mesh(part, int(density.value)))
 		return
+	var grid_row := HBoxContainer.new()
+	app.inspector.add_child(grid_row)
+	var detail := SpinBox.new()
+	detail.prefix = "密度"
+	detail.min_value = 1
+	detail.max_value = ArtMesh.MAX_DIVISIONS
+	detail.value = maxi(mesh.columns, mesh.rows)
+	detail.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	detail.tooltip_text = "长边细分数 · 当前 %d 个顶点" % ArtMesh.grid(mesh).uv.size()
+	grid_row.add_child(detail)
+	var rebuild: Button = app.controls.outline_button(grid_row, "重建网格", func() -> void:
+		detail.apply()
+		app.mesh_editing.change_density(part, int(detail.value)), "mesh")
+	rebuild.tooltip_text = "重新采样形变和关键帧，保留约束点。重建后轮廓可能变化，可撤销。"
 	app.controls.action_row(app.inspector, "显示网格顶点", "mesh", func() -> void:
 		app.stage.set_tool("move")
 		app.stage.mesh_mode = true
@@ -518,7 +530,6 @@ func effect_fields(clip: Dictionary) -> void:
 			app.edit("移动特效触发帧", func() -> void: cue.frame = int(value) - 1))
 
 func pixel_inspector(p: Dictionary) -> void:
-	rule()
 	section(("蒙版 · " if app.pixel.mask_paint else "绘制 · ") + p.name)
 	if app.pixel.free_transform != null:
 		section("自由变换")
@@ -544,8 +555,15 @@ func pixel_inspector(p: Dictionary) -> void:
 			option.button_group = group
 			option.button_pressed = app.pixel_frame_edit == (i == 0)
 			option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			option.tooltip_text = ["只修改当前帧的像素", "修改使用这张图片的所有帧"][i]
+			option.tooltip_text = ["只修改当前帧。会自动添加换图关键帧，保留后续画面。", "直接编辑所有引用这张图的帧，不自动添加关键帧。"][i]
 
+	if app.pixel.tool == "picker" and not app.pixel.mask_paint:
+		var sampling := OptionButton.new()
+		sampling.add_item("取色 · 所有可见图层")
+		sampling.add_item("取色 · 仅当前图层")
+		sampling.select(0 if app.pixel.sample_all else 1)
+		sampling.item_selected.connect(func(i: int) -> void: app.pixel.sample_all = i == 0)
+		app.inspector.add_child(sampling)
 	if app.pixel.tool == "shape":
 		section(["空心矩形", "实心矩形", "空心圆形", "实心圆形"][app.pixel.shape_kind])
 		if app.pixel.shape_kind % 2 == 0:
@@ -587,6 +605,9 @@ func pixel_inspector(p: Dictionary) -> void:
 	var colors := HBoxContainer.new()
 	app.inspector.add_child(colors)
 	for i in 2:
+		if i == 1:
+			var swap: Button = app.controls.tool_button(colors, "flip", "交换主副色  X", app.pixel.change_color_pair.bind(false))
+			swap.size_flags_vertical = Control.SIZE_SHRINK_END
 		var channel := VBoxContainer.new()
 		channel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		colors.add_child(channel)
@@ -594,7 +615,7 @@ func pixel_inspector(p: Dictionary) -> void:
 		var picker := ColorPickerButton.new()
 		picker.custom_minimum_size.y = 30
 		picker.edit_alpha = not app.pixel.mask_paint
-		picker.tooltip_text = "Alt + %s拖动取色" % ("左键" if i == 0 else "右键")
+		picker.tooltip_text = "Alt + %s拖动取色 · D 恢复黑白" % ("左键" if i == 0 else "右键")
 		channel.add_child(picker)
 		var wheel := picker.get_picker()
 		wheel.picker_shape = ColorPicker.SHAPE_HSV_WHEEL
@@ -623,7 +644,11 @@ func pixel_inspector(p: Dictionary) -> void:
 	app.controls.action_row(app.inspector, "新建空白帧", "new", app.blank_frame)
 	app.controls.action_row(app.inspector, "导入当前帧图片", "image", app.choose_frame_replacement)
 	var crop: Button = app.controls.action_row(app.inspector, "裁去透明边缘", "fit", app.crop_image)
-	crop.tooltip_text = "按当前绘制范围裁掉全透明行列，并保留像素在角色里的位置。"
+	crop.disabled = app.geometry_uses_canvas(p)
+	if crop.disabled:
+		crop.text = "无法裁边 · 已有坐标约束"
+		crop.tooltip_text = "请先解除蒙版、网格或分段物理，避免裁边破坏绑定。"
+	else: crop.tooltip_text = "按当前绘制范围裁掉全透明行列，并保留像素在角色里的位置。"
 	app.controls.action_row(app.inspector, "调整画布 / 重采样", "flip", app.resize_dialog)
 
 func symmetry_fields() -> void:
@@ -669,7 +694,6 @@ func sync_brush_size() -> void:
 	if is_instance_valid(brush_size_field): brush_size_field.value = app.pixel.active_brush_size()
 
 func desktop_inspector() -> void:
-	rule()
 	section("桌宠窗口")
 	app.controls.number_field(app.inspector, "像素倍率", float(app.doc.model.desktop.scale), 1, 8, 1, func(v: float) -> void:
 		app.edit("修改桌宠倍率", func() -> void: app.doc.model.desktop.scale = int(v)))
@@ -693,8 +717,16 @@ func desktop_inspector() -> void:
 # --- 排版小工具 ---------------------------------------------------------
 
 func section(title: String) -> void:
-	app.controls.gap(app.inspector, 8)
-	app.controls.heading(app.inspector, title)
+	if app.inspector.get_child_count() > 0: app.controls.gap(app.inspector, 6)
+	var row := HBoxContainer.new()
+	app.inspector.add_child(row)
+	var label: Label = app.controls.heading(row, title)
+	app.controls.resize_label(label, 194)
+	label.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	label.add_theme_color_override("font_color", ThemeKit.INK)
+	var line := HSeparator.new()
+	line.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(line)
 
 ## 分区之间的细线：上下各留白，避免把界面切成一条条表格。
 func rule() -> void:

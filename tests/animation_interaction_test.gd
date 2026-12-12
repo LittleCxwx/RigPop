@@ -564,8 +564,99 @@ func run() -> void:
 	await check_mesh_animation()
 	await check_curved_sections()
 	await check_physics_simulator()
+	await check_workspace()
 	Exporter.write(output.path_join("report.json"), JSON.stringify({"passed": passed, "failures": failures, "godot_export": exported.path}, "\t"))
 	print("ANIMATION_RESULT: %d passed, %d failed. %s" % [passed, failures.size(), output])
 	app.queue_free()
 	await process_frame
 	quit(0 if failures.is_empty() else 1)
+
+func check_workspace() -> void:
+	app.new_character("oc")
+	app.set_mode(0)
+	app.select_part("head")
+	var layers = app.layer_panel
+	var stage_text: String = app.canvas_label.text
+	app.pixel.zoom_changed.emit()
+	expect(app.canvas_label.text == stage_text, "hidden paint board cannot change the stage dimensions")
+	app.pixel.set_paint_color(true, Color.RED)
+	app.pixel.set_paint_color(false, Color.BLUE)
+	app.pixel.change_color_pair(false)
+	expect(app.pixel.color == Color.BLUE and app.pixel.secondary_color == Color.RED, "swap primary and secondary")
+	app.pixel.change_color_pair(true)
+	expect(app.pixel.color == Color.BLACK and app.pixel.secondary_color == Color.WHITE, "restore black and white")
+	layers.rows["head"].collapsed = true
+	app.select_part("body")
+	expect(layers.rows["head"].collapsed, "selecting another part preserves collapsed branches")
+	app.select_part("head")
+	var filter: LineEdit = layers.filter
+	filter.text = "右眼"
+	filter.text_changed.emit(filter.text)
+	var matches := 0
+	for row: TreeItem in layers.rows.values():
+		if row.visible and row.get_text(0) == "右眼":
+			matches += 1
+			expect(row.get_parent().visible, "search retains the parent path")
+	expect(matches == 1 and not layers.rows["scarf"].visible and app.tree.filtering, "search filters the layer tree")
+	filter.text_changed.emit("unmatched-123456")
+	expect(layers.empty.visible, "filter has an empty state")
+	filter.clear()
+	filter.text_changed.emit("")
+	expect(layers.rows["scarf"].visible and not app.tree.filtering, "clear search restores layer order editing")
+	expect(layers.rows["head"].get_icon(0).get_size() == Vector2(24, 24), "art layer has a thumbnail")
+	var before: String = app.doc.fingerprint()
+	layers.opacity.value = 37
+	expect(is_equal_approx(app.selected_part().appearance.opacity, 0.37), "opacity updates selected artwork")
+	app.undo()
+	expect(app.doc.fingerprint() == before, "undo restores appearance")
+	app.toggle_layer_lock("head")
+	expect(layers.blend.disabled and not layers.opacity.editable, "locked artwork disables quick styles")
+	app.undo()
+	app.new_character("typing_cat")
+	app.set_mode(0)
+	var id: String = app.doc.model.parts[0].id
+	app.select_part(id)
+	var clip := Character.find_action(app.doc.model, app.action_id)
+	Character.set_key(clip, id, 0, {"position": [0, 8], "rotation": 20})
+	Character.set_key(clip, id, 2, {"visible": true, "asset": app.selected_part().asset})
+	Character.set_key(clip, id, 6, {"position": [12, 0], "rotation": 100})
+	app.seek(2)
+	app.inspector_panel.show_page("参数")
+	await process_frame
+	var mixer = app.inspector_panel.pose_panel
+	before = app.doc.fingerprint()
+	mixer.sliders[0].value = 50
+	mixer.sliders[2].value = 75
+	var sample := Character.pose(Character.find_action(app.stage.view.model, app.action_id), id, 2)
+	expect(Character.vec(sample.position) == Vector2(6, 4) and is_equal_approx(sample.rotation, 80.0), "preview mixes channels independently")
+	expect(sample.asset == app.selected_part().asset and sample.visible, "pose blending preserves target artwork and visibility")
+	expect(app.doc.fingerprint() == before, "preview does not modify document")
+	app.seek(3)
+	await process_frame
+	expect(mixer.preview.is_empty() and is_same(app.stage.view.model, app.doc.model), "seeking discards preview")
+	app.seek(2)
+	mixer.sliders[0].value = 50
+	await process_frame
+	await process_frame
+	await click(mixer.write_button.get_global_rect().get_center())
+	expect(Character.vec(Character.pose(clip, id, 2).position) == Vector2(6, 4), "write button inserts pose key")
+	var after: String = app.doc.fingerprint()
+	app.undo()
+	expect(app.doc.fingerprint() == before, "pose mix is one undo command")
+	app.redo()
+	expect(app.doc.fingerprint() == after, "redo restores mixed key")
+	var directory := output.path_join("mix")
+	var reopened := Store.new()
+	expect(app.doc.save_to(directory).is_empty() and reopened.open_file(directory.path_join("character.rigpop.json")).is_empty(),
+		"mixed pose saves and reopens")
+	var saved := Character.find_action(reopened.model, app.action_id)
+	expect(Character.vec(Character.pose(saved, id, 2).position) == Vector2(6, 4), "saved key retains mixed pose")
+	app.doc.model.name = "超长角色工程名".repeat(25)
+	app.doc.model.actions[0].name = "超长动作".repeat(25)
+	app.refresh_all()
+	root.size = Vector2i(960, 640)
+	for mode in 4:
+		app.set_mode(mode)
+		for i in 4: await process_frame
+		expect(app.inspector_dock.get_global_rect().end.x <= 960 and app.status.get_global_rect().end.y <= 640,
+			"small window fits workspace %d with long names" % mode)

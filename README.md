@@ -17,7 +17,7 @@ RigPop is an early-stage demo with a Simplified Chinese interface.
 
 ## Download
 
-**Windows demo prerelease (v0.1.5)** · [Download ZIP](https://github.com/LittleCxwx/RigPop/releases/download/v0.1.5/RigPop-0.1.5-win64.zip) · [Release notes and checksum](https://github.com/LittleCxwx/RigPop/releases/tag/v0.1.5) · [v0.1.5 user guide](https://github.com/LittleCxwx/RigPop/blob/v0.1.5/docs/user_guide.md)
+**Windows demo prerelease (v0.1.6)** · [Download ZIP](https://github.com/LittleCxwx/RigPop/releases/download/v0.1.6/RigPop-0.1.6-win64.zip) · [Release notes and checksum](https://github.com/LittleCxwx/RigPop/releases/tag/v0.1.6) · [v0.1.6 user guide](https://github.com/LittleCxwx/RigPop/blob/v0.1.6/docs/user_guide.md)
 
 Extract the entire ZIP into a writable folder and run `RigPop.exe` from the extracted folder.
 The portable build runs on Windows 10/11 x64 with a graphics driver that supports OpenGL 3.3.

@@ -17,7 +17,7 @@ func setup(app: Control, part: Dictionary) -> void:
 		else: part.erase("appearance")
 		app.update_canvas(true)
 	var col := VBoxContainer.new()
-	col.add_theme_constant_override("separation", 8)
+	col.add_theme_constant_override("separation", 12)
 	add_child(col)
 	var name_field := LineEdit.new()
 	name_field.custom_minimum_size.x = 158
@@ -60,9 +60,8 @@ func setup(app: Control, part: Dictionary) -> void:
 		shadow.color = value.to_html()
 		preview.call())
 	var toggle_shadow := func(use_shadow: bool) -> void:
-		for field in [x, y, radius]: field.editable = use_shadow
-		color.disabled = not use_shadow
-		shadow_fields.modulate = Color.WHITE if use_shadow else Color(1, 1, 1, 0.5)
+		shadow_fields.visible = use_shadow
+		if visible: reset_size.call_deferred()
 	enabled.toggled.connect(toggle_shadow)
 	toggle_shadow.call(enabled.button_pressed)
 	for field in [opacity, x, y, radius]:

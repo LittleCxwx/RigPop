@@ -56,7 +56,7 @@ func key_press(key: Key, ctrl: bool = false) -> void:
 
 func palette_picker() -> OptionButton:
 	for option: OptionButton in app.inspector.find_children("*", "OptionButton", true, false):
-		if option.get_item_text(0) == "当前工程色板": return option
+		if option.name == "SwatchLibrary": return option
 	return null
 
 func check_paint_inputs() -> void:
@@ -445,7 +445,7 @@ func check_palette_and_corner(output: String) -> void:
 	await process_frame
 	var picker := palette_picker()
 	expect(PaletteLibrary.PRESETS.size() > 10, "palette library has more than ten built-in choices")
-	expect(picker.selected == 0, "unmatched project colors are labeled as the current project palette")
+	expect(picker.text.begins_with("Sweetie 16"), "old default swatches display Sweetie 16")
 	for i in picker.item_count:
 		if picker.get_item_text(i).begins_with("PICO-8"):
 			picker.select(i)

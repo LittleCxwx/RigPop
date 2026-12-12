@@ -46,6 +46,8 @@ var selection_shape := SelectionShape.new()
 var selection_add := false
 var selection_subtract := false
 var rotation_drag := {}
+signal zoom_changed
+
 var zoom := 7.0
 var pan := Vector2.ZERO
 var bones := true
@@ -199,7 +201,7 @@ func draw_rotation_handles() -> void:
 	mesh_overlay.draw_colored_polygon(PackedVector2Array([tip, tip - facing * 11 + normal, tip - facing * 11 - normal]), accent)
 	mesh_overlay.draw_circle(center, 7.0, Color("282238"))
 	mesh_overlay.draw_arc(center, 6.0, 0.0, TAU, 24, accent, 2.0, true)
-	mesh_overlay.draw_circle(center, 2.0, ThemeKit.PAPER)
+	mesh_overlay.draw_circle(center, 2.0, ThemeKit.INK)
 
 func start_rotation(position: Vector2) -> bool:
 	if layer_locked(selected): return false
@@ -825,7 +827,7 @@ func _draw() -> void:
 			if p.get("kind", "part") == "joint":
 				draw_circle(pos, 6, ThemeKit.CANVAS)
 				draw_circle(pos, 5, ThemeKit.SIGNAL if p.id == selected else ThemeKit.CANVAS_ANCHOR, false, 1.5, true)
-				draw_circle(pos, 1.5, ThemeKit.PAPER)
+				draw_circle(pos, 1.5, ThemeKit.INK)
 			else: draw_circle(pos, 2.5, Color(ThemeKit.CANVAS_ANCHOR, 0.9))
 
 		if selected_ids.has(p.id) and p.get("kind", "part") != "joint" and view.textures.has(asset) and not sections_mode:
@@ -834,9 +836,9 @@ func _draw() -> void:
 			for point in [Vector2.ZERO, Vector2(tex.get_width(), 0), tex.get_size(), Vector2(0, tex.get_height()), Vector2.ZERO]:
 				corners.append(section_to_screen(t, point - view.image_pivot(p)))
 
-			draw_polyline(corners, Color(ThemeKit.PAPER, 0.85) if p.id == selected else Color("bba6e5"), 1.0, true)
+			draw_polyline(corners, Color(ThemeKit.INK, 0.85) if p.id == selected else Color("bba6e5"), 1.0, true)
 			for i in range(corners.size() - 1):
-				draw_rect(Rect2(corners[i] - Vector2(1.5, 1.5), Vector2(3, 3)), ThemeKit.PAPER)
+				draw_rect(Rect2(corners[i] - Vector2(1.5, 1.5), Vector2(3, 3)), ThemeKit.INK)
 
 			if tool != "rotate":
 				draw_line(pos - Vector2(5, 0), pos + Vector2(5, 0), ThemeKit.SIGNAL, 1.0)
@@ -906,6 +908,7 @@ func _gui_input(event: InputEvent) -> void:
 			auto_fit = false
 			step_zoom(1 if event.button_index == MOUSE_BUTTON_WHEEL_UP else -1)
 			pan += event.position - origin() - anchor * zoom
+			zoom_changed.emit()
 			view.scale = Vector2(zoom, zoom)
 			ghost.scale = view.scale
 			queue_redraw()

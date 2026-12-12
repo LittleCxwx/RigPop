@@ -92,3 +92,33 @@ func layer_selection(polygon: PackedVector2Array) -> Array[PackedVector2Array]:
 				region[j] = (texture_points[a] * weight.x + texture_points[b] * weight.y + texture_points[c] * weight.z) / edit_ratio
 			regions.append(region)
 	return regions
+
+# 取角色画面，排除编辑辅助线、参考图、洋葱皮和棋盘。
+func sample_visible(point: Vector2, images: Dictionary) -> Color:
+	if pixel_display.visible and DisplayServer.get_name() != "headless":
+		var cell := Vector2i((point - pixel_display.position).floor())
+		var composite := pixel_viewport.get_texture().get_image()
+		if composite != null and Rect2i(Vector2i.ZERO, composite.get_size()).has_point(cell):
+			var sampled := composite.get_pixelv(cell)
+			if sampled.a > 0:
+				return Color(sampled.r / sampled.a, sampled.g / sampled.a, sampled.b / sampled.a, sampled.a).clamp()
+			return Color.TRANSPARENT
+	var clip := Character.find_action(model, action_id)
+	var transforms := pose_transforms()
+	var result := Color.TRANSPARENT
+	for part in Character.draw_order(model):
+		if not transforms.has(part.id) or not Character.visible_with_parent(model, part, clip, frame): continue
+		var pose := Character.pose(clip, part.id, frame)
+		var source: Image = images.get(pose.get("asset", part.asset))
+		if source == null: continue
+		var local: Vector2 = transforms[part.id].affine_inverse() * point
+		var uv := (local + image_pivot(part)) / Vector2(source.get_size())
+		if mesh_points.has(part.id):
+			uv = ArtMesh.uv_at(part.mesh, mesh_points[part.id], local)
+		if not uv.is_finite() or not Rect2(Vector2.ZERO, Vector2.ONE).has_point(uv): continue
+		var color := source.get_pixelv(Vector2i(uv * Vector2(source.get_size())))
+		color.a *= float(part.get("appearance", {}).get("opacity", 1.0))
+		var mask: Image = images.get(part.get("mask", ""))
+		if mask != null: color.a *= mask.get_pixelv(Vector2i(uv * Vector2(mask.get_size()))).r
+		result = result.blend(color)
+	return result

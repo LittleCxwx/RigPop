@@ -3,36 +3,48 @@ extends RefCounted
 const Icons = preload("res://editor/icons.gd")
 const ScrubSpinBox = preload("res://editor/scrub_spin_box.gd")
 
-## RigPop 界面设计令牌。
-##
-## 色板从品牌标记的主紫 #8D40BF 派生：把品牌色的色相保留、彩度压到极低，
-## 得到一块"紫灰纸"底盘。界面只用一种底盘色，分隔靠 1 px 细线而不是给每个
-## 控件加边框；信号色只留给"当前时刻"与"当前选中"这类真正需要一眼看到的东西。
+# 编辑器面板、输入面与选中态。桌宠系统设置使用下方独立的桌面色板。
+static var light := false
+static var PAPER: Color:
+	get: return Color("f7f8fa") if light else Color("292a2e")
+static var PAPER_2: Color:
+	get: return Color("e9ebf1") if light else Color("37383e")
+static var SURFACE: Color:
+	get: return Color("ffffff") if light else Color("202125")
+static var INK: Color:
+	get: return Color("1b2030") if light else Color("f5f5f8")
+static var INK_2: Color:
+	get: return Color("414657") if light else Icons.ICON_INK
+static var MUTED: Color:
+	get: return Color("61687b") if light else Icons.ICON_MUTED
+static var FAINT: Color:
+	get: return Color("9298a7") if light else Color("797c87")
+static var LINE: Color:
+	get: return Color("dfe2eb") if light else Color("3b3d44")
+static var LINE_2: Color:
+	get: return Color("b7bdcb") if light else Color("555762")
+static var SELECT: Color:
+	get: return Color("e6defa") if light else Color("494062")
+static var HIGHLIGHT: Color:
+	get: return Color("653eb8") if light else Color("c6adff")
+const PRIMARY := Color("7851c6")
+const PRIMARY_HOVER := Color("8860d5")
+const PRIMARY_DOWN := Color("633eac")
+static var SIGNAL: Color:
+	get: return Color("b24322") if light else Color("ff9376")
+static var SIGNAL_DEEP: Color:
+	get: return Color("993919") if light else Color("ec8065")
+static var WARNING: Color:
+	get: return Color("955813") if light else Color("f6c778")
 
-# --- 底盘与墨色（品牌紫的低彩度派生） -----------------------------------
-const PAPER := Color("f2eef8")      # 全部界面底色，紫灰纸
-const PAPER_2 := Color("eae5f3")    # 悬停、次级分区
-const SURFACE := Color("fdfcff")    # 输入框、弹层、下拉菜单
-const INK := Color("211d28")        # 主文本、主按钮（略带紫的墨色）
-const INK_2 := Color("565063")      # 次级文本、图标
-const MUTED := Color("938ca0")      # 分区标题、说明
-const FAINT := Color("b7b0c4")      # 禁用、极弱提示
-
-# --- 细线与选中 ---------------------------------------------------------
-const LINE := Color("e3ddec")
-const LINE_2 := Color("d0c8dc")
-const SELECT := Color("e8e1f3")
-
-# --- 信号色（全屏唯一暖色，与紫互补，用在"此刻"） -----------------------
-const SIGNAL := Color("b24a31")
-const SIGNAL_DEEP := Color("8f3826")
-const WARNING := Color("a8762a")
-
-# --- 画布（唯一的深色区域，托住像素画） ---------------------------------
-const CANVAS := Color("1e1c22")
-const CANVAS_CHECK := Color("232129")
-const CANVAS_LINE := Color("2f2b36")
-const CANVAS_ANCHOR := Color("8c85a0")
+static var CANVAS: Color:
+	get: return Color("c5cad4") if light else Color("18191c")
+static var CANVAS_CHECK: Color:
+	get: return Color("ccd1db") if light else Color("1d1e22")
+static var CANVAS_LINE: Color:
+	get: return Color("adb4c2") if light else Color("303136")
+static var CANVAS_ANCHOR: Color:
+	get: return Color("4a5061") if light else Color("9899a6")
 const PAINT_BACKGROUND := Color("777777")
 const PHYSICS_SECTION_COLORS := [Color("6ae0f1"), Color("ffbf73"), Color("e898ff"), Color("8ee1ab")]
 
@@ -45,24 +57,40 @@ const DESKTOP_ACCENT := Color("005fb8")
 const DESKTOP_SELECTION := Color("dcecff")
 
 # --- 兼容旧命名 ---------------------------------------------------------
-const TEXT := INK_2
-const TEXT_SECONDARY := MUTED
-const ACCENT := SIGNAL
+static var TEXT: Color:
+	get: return INK_2
+static var TEXT_SECONDARY: Color:
+	get: return MUTED
+static var ACCENT: Color:
+	get: return SIGNAL
 const ACCENT_HOVER := Color("c1573c")
-const ACCENT_PRESSED := SIGNAL_DEEP
-const BG_BASE := PAPER
-const BG_ELEVATED := SURFACE
-const BG_PANEL := PAPER
-const BG_CANVAS := CANVAS
-const BORDER_SUBTLE := LINE
-const BORDER_DEFAULT := LINE
-const BORDER_STRONG := LINE_2
-const BORDER_FOCUS := INK
-const SELECTION_BG := SELECT
-const HOVER_BG := PAPER_2
-const STATE_ERROR := SIGNAL
-const STATE_WARNING := WARNING
-const STATE_SUCCESS := Color("4a6b52")
+static var ACCENT_PRESSED: Color:
+	get: return SIGNAL_DEEP
+static var BG_BASE: Color:
+	get: return PAPER
+static var BG_ELEVATED: Color:
+	get: return SURFACE
+static var BG_PANEL: Color:
+	get: return PAPER
+static var BG_CANVAS: Color:
+	get: return CANVAS
+static var BORDER_SUBTLE: Color:
+	get: return LINE
+static var BORDER_DEFAULT: Color:
+	get: return LINE
+static var BORDER_STRONG: Color:
+	get: return LINE_2
+static var BORDER_FOCUS: Color:
+	get: return INK
+static var SELECTION_BG: Color:
+	get: return SELECT
+static var HOVER_BG: Color:
+	get: return PAPER_2
+static var STATE_ERROR: Color:
+	get: return SIGNAL
+static var STATE_WARNING: Color:
+	get: return WARNING
+const STATE_SUCCESS := Color("88dcbb")
 
 # 字重阶梯：正文与控件 500、标题 600、分区小标题 600 + 字距。
 # 层级主要靠字号与颜色区分，字重只做两级，避免整屏都是粗体。
@@ -104,6 +132,9 @@ static func box(color: Color, radius: int = 3, border: Color = Color.TRANSPARENT
 	var s := flat(color, radius, border, padding, roundi(padding * 0.6))
 	return s
 
+static func colors() -> Array:
+	return [PAPER, PAPER_2, SURFACE, INK, INK_2, MUTED, FAINT, LINE, LINE_2, SELECT, HIGHLIGHT, SIGNAL, SIGNAL_DEEP, WARNING, CANVAS, CANVAS_CHECK, CANVAS_LINE, CANVAS_ANCHOR]
+
 static func make() -> Theme:
 	var t := Theme.new()
 	t.default_font = font(W_BODY)
@@ -125,29 +156,42 @@ static func make() -> Theme:
 	t.set_color("font_disabled_color", "Button", FAINT)
 	t.set_stylebox("normal", "Button", flat(Color.TRANSPARENT, 3, Color.TRANSPARENT, 10, 5))
 	t.set_stylebox("hover", "Button", flat(PAPER_2, 3, Color.TRANSPARENT, 10, 5))
-	t.set_stylebox("pressed", "Button", flat(Color("e0daea"), 3, Color.TRANSPARENT, 10, 5))
+	t.set_stylebox("pressed", "Button", flat(SELECT, 3, Color.TRANSPARENT, 10, 5))
 	t.set_stylebox("disabled", "Button", flat(Color.TRANSPARENT, 3, Color.TRANSPARENT, 10, 5))
-	t.set_stylebox("focus", "Button", flat(Color.TRANSPARENT, 3, LINE_2, 10, 5))
+	t.set_stylebox("hover_pressed", "Button", flat(SELECT, 3, LINE_2, 10, 5))
+	t.set_stylebox("focus", "Button", flat(Color.TRANSPARENT, 4, HIGHLIGHT))
+	t.set_type_variation("ToolButton", "Button")
+	for state in ["normal", "hover", "pressed", "hover_pressed", "disabled"]:
+		var fill := Color.TRANSPARENT
+		if state == "hover": fill = PAPER_2
+		if "pressed" in state: fill = SELECT
+		t.set_stylebox(state, "ToolButton", flat(fill, 4, Color.TRANSPARENT, 4, 3))
+	t.set_stylebox("slider", "HSlider", flat(SURFACE, 2, LINE_2, 2, 2))
+	for state in ["grabber_area", "grabber_area_highlight"]:
+		t.set_stylebox(state, "HSlider", flat(HIGHLIGHT, 2, Color.TRANSPARENT, 2, 2))
+	t.set_icon("grabber", "HSlider", Icons.get_icon("dot", 15, HIGHLIGHT))
+	t.set_icon("grabber_highlight", "HSlider", Icons.get_icon("dot", 15, INK))
 
 	# --- 输入框 ---------------------------------------------------------
 	for type in ["LineEdit", "OptionButton", "SpinBox"]:
 		t.set_font("font", type, font(W_BODY))
 		t.set_font_size("font_size", type, 13)
 		t.set_color("font_color", type, INK)
-		t.set_color("font_placeholder_color", type, FAINT)
+		t.set_color("font_placeholder_color", type, MUTED)
 		t.set_color("font_uneditable_color", type, MUTED)
 		t.set_color("caret_color", type, INK)
 		t.set_color("selection_color", type, SELECT)
 		t.set_stylebox("normal", type, flat(SURFACE, 3, LINE, 8, 4))
-		t.set_stylebox("focus", type, flat(SURFACE, 3, INK, 8, 4))
+		t.set_stylebox("focus", type, flat(Color.TRANSPARENT, 3, HIGHLIGHT, 8, 4))
 		t.set_stylebox("read_only", type, flat(PAPER_2, 3, LINE, 8, 4))
 
 	t.set_stylebox("hover", "OptionButton", flat(SURFACE, 3, LINE_2, 8, 4))
 	t.set_stylebox("pressed", "OptionButton", flat(PAPER_2, 3, LINE_2, 8, 4))
 	t.set_stylebox("disabled", "OptionButton", flat(PAPER_2, 3, LINE, 8, 4))
+	t.set_color("font_focus_color", "OptionButton", INK)
 	t.set_color("font_hover_color", "OptionButton", INK)
 	t.set_color("font_pressed_color", "OptionButton", INK)
-	t.set_icon("arrow", "OptionButton", Icons.chevron_down())
+	t.set_icon("arrow", "OptionButton", Icons.chevron_down(MUTED))
 	t.set_constant("arrow_margin", "OptionButton", 7)
 	t.set_icon("updown", "SpinBox", Icons.updown())
 
@@ -171,11 +215,17 @@ static func make() -> Theme:
 	t.set_stylebox("panel", "Tree", flat(Color.TRANSPARENT))
 	t.set_stylebox("focus", "Tree", flat(Color.TRANSPARENT))
 	# 选中条不加内边距：否则文字会在选中瞬间横向跳动。
-	t.set_stylebox("selected", "Tree", flat(SELECT, 3))
+	t.set_stylebox("hovered", "Tree", flat(PAPER_2, 3))
+	for state in ["hovered_selected", "hovered_selected_focus", "selected"]:
+		t.set_stylebox(state, "Tree", flat(SELECT, 3))
 	t.set_stylebox("selected_focus", "Tree", flat(SELECT, 3))
 	t.set_color("font_color", "Tree", INK_2)
 	t.set_color("font_selected_color", "Tree", INK)
 	t.set_color("guide_color", "Tree", LINE)
+	t.set_color("children_hl_line_color", "Tree", HIGHLIGHT)
+	t.set_color("parent_hl_line_color", "Tree", HIGHLIGHT)
+	t.set_icon("arrow", "Tree", Icons.get_icon("chevron_down", 12, MUTED))
+	t.set_icon("arrow_collapsed", "Tree", Icons.get_icon("chevron_right", 12, MUTED))
 	t.set_color("relationship_line_color", "Tree", LINE)
 	t.set_color("drop_position_color", "Tree", SIGNAL)
 	t.set_constant("v_separation", "Tree", 7)
@@ -188,9 +238,9 @@ static func make() -> Theme:
 	for type in ["VScrollBar", "HScrollBar"]:
 		var scroll := flat(Color.TRANSPARENT, 0, Color.TRANSPARENT, 3, 3)
 		t.set_stylebox("scroll", type, scroll)
-		t.set_stylebox("grabber", type, flat(Color("d6cfe0"), 3))
-		t.set_stylebox("grabber_highlight", type, flat(Color("c3bbcd"), 3))
-		t.set_stylebox("grabber_pressed", type, flat(Color("b1a9bb"), 3))
+		t.set_stylebox("grabber", type, flat(LINE_2, 3))
+		t.set_stylebox("grabber_highlight", type, flat(FAINT, 3))
+		t.set_stylebox("grabber_pressed", type, flat(MUTED, 3))
 		t.set_constant("minimum_grab_thickness", type, 16)
 
 	# --- 弹层 -----------------------------------------------------------
@@ -205,12 +255,35 @@ static func make() -> Theme:
 	t.set_color("font_color", "PopupMenu", INK_2)
 	t.set_color("font_hover_color", "PopupMenu", INK)
 	t.set_color("font_separator_color", "PopupMenu", MUTED)
-	t.set_stylebox("separator", "PopupMenu", flat(LINE))
+	t.set_stylebox("separator", "PopupMenu", flat(LINE, 0, Color.TRANSPARENT, 0.5, 0.5))
 	t.set_constant("v_separation", "PopupMenu", 6)
 	t.set_constant("item_start_padding", "PopupMenu", 8)
 	t.set_constant("item_end_padding", "PopupMenu", 8)
 
-	t.set_stylebox("panel", "AcceptDialog", flat(SURFACE, 0, Color.TRANSPARENT, 0, 0))
+	var chrome := flat(PAPER, 7, LINE_2)
+	chrome.set_expand_margin_all(1)
+	chrome.expand_margin_top = 38
+	chrome.shadow_color = Color(0, 0, 0, 0.32)
+	chrome.shadow_size = 14
+	chrome.shadow_offset = Vector2(0, 6)
+	t.set_stylebox("embedded_border", "Window", chrome)
+	t.set_stylebox("embedded_unfocused_border", "Window", chrome)
+	t.set_color("title_color", "Window", INK)
+	t.set_font("title_font", "Window", font(W_TITLE))
+	t.set_font_size("title_font_size", "Window", 14)
+	t.set_constant("title_height", "Window", 38)
+	t.set_constant("close_h_offset", "Window", 32)
+	t.set_constant("close_v_offset", "Window", 27)
+	t.set_icon("close", "Window", Icons.get_icon("close", 18, INK_2))
+	t.set_icon("close_pressed", "Window", Icons.get_icon("close", 18, SIGNAL))
+	t.set_stylebox("panel", "AcceptDialog", flat(PAPER, 0, Color.TRANSPARENT, 18, 14))
+	for type in ["TextEdit", "ItemList"]:
+		t.set_stylebox("normal" if type == "TextEdit" else "panel", type, flat(SURFACE, 4, LINE_2, 8, 6))
+		t.set_stylebox("focus", type, flat(Color.TRANSPARENT, 4, HIGHLIGHT))
+		t.set_color("font_color", type, INK)
+		t.set_color("caret_color", type, INK)
+		t.set_color("font_placeholder_color", type, MUTED)
+		t.set_color("selection_color", type, SELECT)
 	t.set_constant("margin_left", "AcceptDialog", 18)
 	t.set_constant("margin_right", "AcceptDialog", 18)
 	t.set_constant("margin_top", "AcceptDialog", 10)
@@ -226,9 +299,9 @@ static func make() -> Theme:
 	t.set_color("font_color", "TooltipLabel", INK_2)
 
 	# --- 分隔与间距 -----------------------------------------------------
-	t.set_stylebox("separator", "HSeparator", flat(LINE))
-	t.set_constant("separation", "HSeparator", 0)
-	t.set_stylebox("separator", "VSeparator", flat(LINE))
+	t.set_stylebox("separator", "HSeparator", flat(LINE, 0, Color.TRANSPARENT, 0.5, 0.5))
+	t.set_constant("separation", "HSeparator", 1)
+	t.set_stylebox("separator", "VSeparator", flat(LINE, 0, Color.TRANSPARENT, 0.5, 0.5))
 	t.set_constant("separation", "VSeparator", 0)
 
 	t.set_constant("separation", "HBoxContainer", 8)

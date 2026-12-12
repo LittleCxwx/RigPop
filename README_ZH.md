@@ -17,7 +17,7 @@ RigPop 目前是早期演示版，界面使用简体中文。
 
 ## 下载
 
-**Windows 演示预览版（v0.1.5）** · [下载 ZIP](https://github.com/LittleCxwx/RigPop/releases/download/v0.1.5/RigPop-0.1.5-win64.zip) · [发布说明与校验值](https://github.com/LittleCxwx/RigPop/releases/tag/v0.1.5) · [v0.1.5 使用说明](https://github.com/LittleCxwx/RigPop/blob/v0.1.5/docs/user_guide.md)
+**Windows 演示预览版（v0.1.6）** · [下载 ZIP](https://github.com/LittleCxwx/RigPop/releases/download/v0.1.6/RigPop-0.1.6-win64.zip) · [发布说明与校验值](https://github.com/LittleCxwx/RigPop/releases/tag/v0.1.6) · [v0.1.6 使用说明](https://github.com/LittleCxwx/RigPop/blob/v0.1.6/docs/user_guide.md)
 
 将整个 ZIP 解压到可写文件夹，然后在解压目录中双击 `RigPop.exe`。
 便携版适用于 Windows 10/11 x64，显卡驱动须支持 OpenGL 3.3，无需安装 Godot 或 Python。

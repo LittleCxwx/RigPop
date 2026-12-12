@@ -50,6 +50,66 @@ func create_mesh(part: Dictionary, density: int) -> void:
 	app.stage.queue_redraw()
 	app.rebuild_inspector.call_deferred()
 
+func change_density(part: Dictionary, density: int) -> void:
+	if part.get("locked", false) or not part.has("mesh"): return
+	var image: Image = app.doc.images.get(part.asset)
+	if image == null: return
+	var mesh: Dictionary = part.mesh
+	var next := ArtMesh.for_image(image, density)
+	var old := ArtMesh.grid(mesh)
+	next.target = mesh.target
+	next.strength = mesh.strength
+	# 保留约束点原始 UV，避免降密度时合并相邻的固定点。
+	for field in ["pins", "fixed", "weights"]:
+		if not mesh.has(field): continue
+		next[field] = {}
+		for key in mesh[field]:
+			var uv: Vector2 = old.uv[int(key)]
+			var index: int = ArtMesh.grid(next).uv.find(uv)
+			if index < 0: index = ArtMesh.add_vertex(next, uv)
+			if index < 0:
+				app.notify("这个密度无法保留全部约束点，请换一个密度。", true)
+				return
+			next[field][str(index)] = mesh[field][key]
+	var frames := mesh_key_offsets(part.id)
+	var sources: Array[Dictionary] = [mesh.offsets]
+	sources.append_array(frames)
+	var targets: Array[Dictionary] = []
+	for source in sources: targets.append({})
+	var points: PackedVector2Array = ArtMesh.grid(next).uv
+	for index in points.size():
+		var mapped := false
+		for i in range(0, old.triangles.size(), 3):
+			var a: int = old.triangles[i]
+			var b: int = old.triangles[i + 1]
+			var c: int = old.triangles[i + 2]
+			var w := ArtMesh.barycentric(points[index], old.uv[a], old.uv[b], old.uv[c])
+			if minf(w.x, minf(w.y, w.z)) < -ArtMesh.EPSILON: continue
+			for j in sources.size():
+				if sources[j].is_empty(): continue
+				var delta := Vector2.ZERO
+				for k in 3: delta += Character.vec(sources[j].get(str(old.triangles[i + k]), [0, 0])) * w[k]
+				var limit := 1.0 if j == 0 else 2.0
+				delta = delta.clamp(Vector2.ONE * -limit, Vector2.ONE * limit)
+				if not delta.is_zero_approx(): targets[j][str(index)] = [delta.x, delta.y]
+			mapped = true
+			break
+		if not mapped:
+			app.notify("旧网格未覆盖整张图，已保留原网格。", true)
+			return
+	next.offsets = targets[0]
+	if not ArtMesh.valid(next):
+		app.notify("无法保留原网格的约束，请尝试其他密度。", true)
+		return
+	app.edit("调整网格密度", func() -> void:
+		part.mesh = next
+		for i in frames.size(): frames[i].assign(targets[i + 1]))
+	app.stage.select_vertex(-1)
+	app.stage.mesh_mode = true
+	app.stage.queue_redraw()
+	app.rebuild_inspector.call_deferred()
+	app.notify("网格已更新为 %d 个顶点 · 请检查形变和贴合" % points.size())
+
 func show_physics_sections(part: Dictionary) -> void:
 	var image: Image = app.doc.images.get(part.asset)
 	if image == null or not image.get_used_rect().has_area():
